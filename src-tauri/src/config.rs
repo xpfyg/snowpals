@@ -23,6 +23,7 @@ pub struct Settings {
     pub paused: bool,
     pub intensity: Intensity,
     pub critters: bool,
+    pub festive: bool,
     pub autostart: bool,
 }
 
@@ -32,6 +33,7 @@ impl Default for Settings {
             paused: false,
             intensity: Intensity::Medium,
             critters: true,
+            festive: true,
             autostart: false,
         }
     }

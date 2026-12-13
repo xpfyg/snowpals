@@ -1,3 +1,4 @@
+import { getSprites } from "./sprites.ts";
 import type { Intensity } from "./types.ts";
 import type { World } from "./world.ts";
 
@@ -14,9 +15,9 @@ interface Flake {
 }
 
 const COUNTS: Record<Intensity, number> = {
-  small: 120,
-  medium: 300,
-  large: 600,
+  small: 100,
+  medium: 220,
+  large: 450,
 };
 
 export class SnowSystem {
@@ -48,28 +49,30 @@ export class SnowSystem {
     let vy: number;
     let swayAmp: number;
     if (layer === 0) {
-      r = 1.0 + Math.random() * 0.6;
-      vy = 25 + Math.random() * 15;
+      r = 1.2 + Math.random() * 0.7;
+      vy = 24 + Math.random() * 16;
       swayAmp = 8 + Math.random() * 8;
     } else if (layer === 1) {
-      r = 1.6 + Math.random() * 0.8;
-      vy = 40 + Math.random() * 30;
+      r = 1.9 + Math.random() * 0.9;
+      vy = 42 + Math.random() * 28;
       swayAmp = 14 + Math.random() * 12;
     } else {
-      r = 2.4 + Math.random() * 1.2;
-      vy = 70 + Math.random() * 40;
+      r = 2.7 + Math.random() * 1.3;
+      vy = 72 + Math.random() * 40;
       swayAmp = 20 + Math.random() * 16;
     }
+    const crystal =
+      (layer === 2 && Math.random() < 0.2) || (layer === 1 && Math.random() < 0.08);
     return {
       x: Math.random() * w,
-      y: randomY ? Math.random() * h : -8 - Math.random() * 40,
+      y: randomY ? Math.random() * h : -10 - Math.random() * 40,
       r,
       vy,
       layer,
       phase: Math.random() * Math.PI * 2,
       swayAmp,
       swayFreq: 0.7 + Math.random() * 0.8,
-      crystal: layer === 2 && Math.random() < 0.18,
+      crystal,
     };
   }
 
@@ -95,65 +98,72 @@ export class SnowSystem {
       f.x += (this.wind * windScale + sway * 0.4) * dt;
       f.y += f.vy * dt;
 
-      if (f.x < -10) f.x += w + 20;
-      if (f.x > w + 10) f.x -= w + 20;
+      if (f.x < -14) f.x += w + 28;
+      if (f.x > w + 14) f.x -= w + 28;
 
-      // Near-layer flakes land on snow piles
       if (f.layer === 2) {
         let landed = false;
         for (const p of piles) {
           if (!p.containsX(f.x) || p.isOccludedAt(f.x)) continue;
           const sy = p.surfaceY(f.x);
           if (prevY <= sy + 1 && f.y >= sy) {
-            p.add(f.x, 0.38);
+            p.add(f.x, 0.55);
             landed = true;
             break;
           }
         }
         if (landed) {
           f.x = Math.random() * w;
-          f.y = -6 - Math.random() * 20;
+          f.y = -8 - Math.random() * 20;
           continue;
         }
       }
 
-      if (f.y > h + 8) {
+      if (f.y > h + 10) {
         f.x = Math.random() * w;
-        f.y = -6 - Math.random() * 20;
+        f.y = -8 - Math.random() * 20;
       }
     }
   }
 
   draw(ctx: CanvasRenderingContext2D): void {
-    const alphas = [0.42, 0.68, 0.92];
-    for (let layer = 0; layer < 3; layer++) {
-      ctx.fillStyle = `rgba(255, 255, 255, ${alphas[layer]})`;
-      ctx.beginPath();
+    const { softFlake, crystalFrames } = getSprites();
+
+    ctx.save();
+
+    // Layer 0 (tiny distant flakes): single batched path (zero drawImage overhead!)
+    ctx.fillStyle = "rgba(255, 252, 244, 0.46)";
+    ctx.beginPath();
+    for (const f of this.flakes) {
+      if (f.layer !== 0) continue;
+      ctx.moveTo(f.x + f.r, f.y);
+      ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
+    }
+    ctx.fill();
+
+    // Layers 1 & 2 round soft-halo flakes via tiny 24x24 sprite
+    const alphas = [0.48, 0.76, 0.96];
+    for (let layer = 1; layer < 3; layer++) {
+      ctx.globalAlpha = alphas[layer];
       for (const f of this.flakes) {
         if (f.layer !== layer || f.crystal) continue;
-        ctx.moveTo(f.x + f.r, f.y);
-        ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
+        const sz = f.r * 3.5;
+        ctx.drawImage(softFlake, f.x - sz * 0.5, f.y - sz * 0.5, sz, sz);
       }
-      ctx.fill();
     }
 
-    // Draw near-layer crystal flakes separately
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
-    ctx.lineWidth = 1;
+    // Crystal snowflakes using 6 pre-rotated 36x36 frames (zero save/translate/rotate per flake!)
+    const sector = Math.PI / 3;
+    const step = Math.PI / 18;
+    ctx.globalAlpha = 0.92;
     for (const f of this.flakes) {
       if (!f.crystal) continue;
-      ctx.save();
-      ctx.translate(f.x, f.y);
-      ctx.rotate(this.t * 0.8 + f.phase);
-      const arm = f.r * 1.45;
-      ctx.beginPath();
-      for (let k = 0; k < 3; k++) {
-        const a = (k * Math.PI) / 3;
-        ctx.moveTo(-Math.cos(a) * arm, -Math.sin(a) * arm);
-        ctx.lineTo(Math.cos(a) * arm, Math.sin(a) * arm);
-      }
-      ctx.stroke();
-      ctx.restore();
+      const angle = this.t * 0.7 + f.phase;
+      const wrapped = ((angle % sector) + sector) % sector;
+      const idx = Math.min(5, Math.floor(wrapped / step));
+      const sz = f.r * 4.4;
+      ctx.drawImage(crystalFrames[idx], f.x - sz * 0.5, f.y - sz * 0.5, sz, sz);
     }
+    ctx.restore();
   }
 }

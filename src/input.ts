@@ -1,12 +1,31 @@
 import type { Critter } from "./critters/base.ts";
 import type { CritterDirector } from "./critters/director.ts";
+import type { GiftBox, GiftManager } from "./festive/gifts.ts";
+import type { ChristmasTree, ChristmasTreeManager } from "./festive/trees.ts";
 import type { Ball, SnowballManager } from "./snowball.ts";
 import type { CursorPos } from "./types.ts";
 import type { World } from "./world.ts";
 
 type DragTarget =
-  | { kind: "critter"; critter: Critter; offsetX: number; offsetY: number }
-  | { kind: "ball"; ball: Ball; offsetX: number; offsetY: number };
+  | {
+      kind: "critter";
+      critter: Critter;
+      offsetX: number;
+      offsetY: number;
+      prevPileId: string | null;
+      prevX: number;
+      prevY: number;
+    }
+  | { kind: "ball"; ball: Ball; offsetX: number; offsetY: number }
+  | {
+      kind: "tree";
+      tree: ChristmasTree;
+      offsetX: number;
+      offsetY: number;
+      prevPileId: string | null;
+      prevX: number;
+      prevY: number;
+    };
 
 interface TrailSample {
   x: number;
@@ -14,28 +33,43 @@ interface TrailSample {
   t: number;
 }
 
+export interface InputCallbacks {
+  onInteractiveChange: (on: boolean) => void;
+  onGiftClick: (g: GiftBox) => void;
+  onCritterTap: (c: Critter) => void;
+  onTreeTap: (tr: ChristmasTree) => void;
+}
+
 export class InputController {
   cursor: CursorPos | null = null;
   private lastCursor: { x: number; y: number; t: number } | null = null;
   private interactive = false;
   private drag: DragTarget | null = null;
+  private downPos: { x: number; y: number; t: number } | null = null;
+  private maxMove = 0;
   private trail: TrailSample[] = [];
   private readonly world: World;
   private readonly snowballs: SnowballManager;
   private readonly director: CritterDirector;
-  private readonly onInteractiveChange: (on: boolean) => void;
+  private readonly trees: ChristmasTreeManager;
+  private readonly gifts: GiftManager;
+  private readonly cb: InputCallbacks;
 
   constructor(
     canvas: HTMLCanvasElement,
     world: World,
     snowballs: SnowballManager,
     director: CritterDirector,
-    onInteractiveChange: (on: boolean) => void,
+    trees: ChristmasTreeManager,
+    gifts: GiftManager,
+    cb: InputCallbacks,
   ) {
     this.world = world;
     this.snowballs = snowballs;
     this.director = director;
-    this.onInteractiveChange = onInteractiveChange;
+    this.trees = trees;
+    this.gifts = gifts;
+    this.cb = cb;
 
     canvas.addEventListener("pointerdown", (e) => this.onPointerDown(e, canvas));
     canvas.addEventListener("pointermove", (e) => this.onPointerMove(e));
@@ -66,13 +100,16 @@ export class InputController {
   private syncInteractive(): void {
     let want = this.drag !== null;
     if (!want && this.cursor) {
+      const { x, y } = this.cursor;
       want =
-        this.director.hitTestCritter(this.cursor.x, this.cursor.y) !== null ||
-        this.snowballs.hitTestBall(this.cursor.x, this.cursor.y) !== null;
+        this.gifts.hitTest(x, y) !== null ||
+        this.director.hitTestCritter(x, y) !== null ||
+        this.snowballs.hitTestBall(x, y) !== null ||
+        this.trees.hitTest(x, y) !== null;
     }
     if (want !== this.interactive) {
       this.interactive = want;
-      this.onInteractiveChange(want);
+      this.cb.onInteractiveChange(want);
     }
   }
 
@@ -80,17 +117,40 @@ export class InputController {
     if (e.button !== 0) return;
     const x = e.clientX;
     const y = e.clientY;
+    const now = performance.now();
 
+    // 1. Gift box: instant click-to-open!
+    const gift = this.gifts.hitTest(x, y);
+    if (gift) {
+      this.cb.onGiftClick(gift);
+      this.syncInteractive();
+      return;
+    }
+
+    // 2. Critter: click or drag
     const critter = this.director.hitTestCritter(x, y);
     if (critter) {
+      const prevPileId = critter.pileId;
+      const prevX = critter.x;
+      const prevY = critter.y;
       critter.state = "dragged";
       critter.pileId = null;
       critter.fightTargetId = null;
       critter.buildJobIdx = -1;
       critter.vx = 0;
       critter.vy = 0;
-      this.drag = { kind: "critter", critter, offsetX: critter.x - x, offsetY: critter.y - y };
-      this.trail = [{ x, y, t: performance.now() }];
+      this.drag = {
+        kind: "critter",
+        critter,
+        offsetX: critter.x - x,
+        offsetY: critter.y - y,
+        prevPileId,
+        prevX,
+        prevY,
+      };
+      this.downPos = { x, y, t: now };
+      this.maxMove = 0;
+      this.trail = [{ x, y, t: now }];
       try {
         canvas.setPointerCapture(e.pointerId);
       } catch {
@@ -100,6 +160,7 @@ export class InputController {
       return;
     }
 
+    // 3. Snowball: drag & throw
     const ball = this.snowballs.hitTestBall(x, y);
     if (ball) {
       ball.state = "drag";
@@ -108,7 +169,39 @@ export class InputController {
       ball.vx = 0;
       ball.vy = 0;
       this.drag = { kind: "ball", ball, offsetX: ball.x - x, offsetY: ball.y - y };
-      this.trail = [{ x, y, t: performance.now() }];
+      this.downPos = { x, y, t: now };
+      this.maxMove = 0;
+      this.trail = [{ x, y, t: now }];
+      try {
+        canvas.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+      this.syncInteractive();
+      return;
+    }
+
+    // 4. Christmas Tree: click to shake snow & drop gift, or drag to any window/Dock!
+    const tree = this.trees.hitTest(x, y);
+    if (tree) {
+      const prevPileId = tree.pileId;
+      const prevX = tree.x;
+      const prevY = tree.y;
+      tree.state = "drag";
+      tree.vx = 0;
+      tree.vy = 0;
+      this.drag = {
+        kind: "tree",
+        tree,
+        offsetX: tree.x - x,
+        offsetY: tree.y - y,
+        prevPileId,
+        prevX,
+        prevY,
+      };
+      this.downPos = { x, y, t: now };
+      this.maxMove = 0;
+      this.trail = [{ x, y, t: now }];
       try {
         canvas.setPointerCapture(e.pointerId);
       } catch {
@@ -125,6 +218,11 @@ export class InputController {
     if (!this.drag) return;
 
     const now = performance.now();
+    if (this.downPos) {
+      const d = Math.hypot(x - this.downPos.x, y - this.downPos.y);
+      if (d > this.maxMove) this.maxMove = d;
+    }
+
     this.trail.push({ x, y, t: now });
     while (this.trail.length > 2 && now - this.trail[0].t > 80) {
       this.trail.shift();
@@ -133,9 +231,12 @@ export class InputController {
     if (this.drag.kind === "critter") {
       this.drag.critter.x = x + this.drag.offsetX;
       this.drag.critter.y = y + this.drag.offsetY;
-    } else {
+    } else if (this.drag.kind === "ball") {
       this.drag.ball.x = x + this.drag.offsetX;
       this.drag.ball.y = y + this.drag.offsetY;
+    } else {
+      this.drag.tree.x = x + this.drag.offsetX;
+      this.drag.tree.y = y + this.drag.offsetY;
     }
   }
 
@@ -148,6 +249,8 @@ export class InputController {
     }
 
     const now = performance.now();
+    const isTap = this.downPos !== null && this.maxMove < 6 && now - this.downPos.t < 320;
+
     let vx = 0;
     let vy = 0;
     if (this.trail.length >= 2) {
@@ -160,18 +263,42 @@ export class InputController {
 
     if (this.drag.kind === "critter") {
       const c = this.drag.critter;
-      c.state = "falling";
-      c.vx = vx;
-      c.vy = vy;
-    } else {
+      if (isTap) {
+        c.x = this.drag.prevX;
+        c.y = this.drag.prevY;
+        c.pileId = this.drag.prevPileId;
+        c.state = "idle";
+        this.cb.onCritterTap(c);
+      } else {
+        c.state = "falling";
+        c.vx = vx;
+        c.vy = vy;
+      }
+    } else if (this.drag.kind === "ball") {
       const b = this.drag.ball;
       b.state = "fall";
       b.dropStartY = b.y;
       b.vx = vx;
       b.vy = vy;
+    } else {
+      const tr = this.drag.tree;
+      if (isTap) {
+        tr.x = this.drag.prevX;
+        tr.y = this.drag.prevY;
+        tr.pileId = this.drag.prevPileId;
+        tr.state = "rest";
+        this.cb.onTreeTap(tr);
+      } else {
+        tr.state = "fall";
+        tr.pileId = null;
+        tr.vx = vx * 0.45;
+        tr.vy = vy * 0.45;
+        tr.vrot = Math.max(-3, Math.min(3, vx * 0.004));
+      }
     }
 
     this.drag = null;
+    this.downPos = null;
     this.trail.length = 0;
     this.syncInteractive();
   }

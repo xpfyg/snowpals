@@ -8,8 +8,16 @@ use tauri_plugin_autostart::ManagerExt;
 
 use crate::config::{self, Intensity, Settings};
 
+#[derive(Debug, Clone, Copy)]
+pub struct MonitorInfo {
+    pub origin_phys: (f64, f64),
+    pub size_phys: (f64, f64),
+    pub scale: f64,
+}
+
 pub struct AppState {
     pub settings: Mutex<Settings>,
+    pub monitor: Mutex<MonitorInfo>,
 }
 
 pub fn build_tray(app: &AppHandle, initial: &Settings) -> tauri::Result<()> {
@@ -49,7 +57,23 @@ pub fn build_tray(app: &AppHandle, initial: &Settings) -> tauri::Result<()> {
 
     let critters_item =
         CheckMenuItem::with_id(app, "critters", "小动物", true, initial.critters, None::<&str>)?;
-    let clear_item = MenuItem::with_id(app, "clear", "清除积雪", true, None::<&str>)?;
+    let festive_item = CheckMenuItem::with_id(
+        app,
+        "festive",
+        "圣诞装饰与事件",
+        true,
+        initial.festive,
+        None::<&str>,
+    )?;
+
+    let summon_santa_item =
+        MenuItem::with_id(app, "summon_santa", "🎁 召唤圣诞老人送礼", true, None::<&str>)?;
+    let summon_plow_item =
+        MenuItem::with_id(app, "summon_plow", "🚜 出动铲雪车清雪", true, None::<&str>)?;
+    let reset_critters_item =
+        MenuItem::with_id(app, "reset_critters", "🔄 重置小动物 (3只)", true, None::<&str>)?;
+    let clear_item = MenuItem::with_id(app, "clear", "清除全部积雪", true, None::<&str>)?;
+
     let autostart_item = CheckMenuItem::with_id(
         app,
         "autostart",
@@ -62,7 +86,8 @@ pub fn build_tray(app: &AppHandle, initial: &Settings) -> tauri::Result<()> {
 
     let sep1 = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
-    let title_item = MenuItem::with_id(app, "title", "❄︎ SnowPals", false, None::<&str>)?;
+    let sep3 = PredefinedMenuItem::separator(app)?;
+    let title_item = MenuItem::with_id(app, "title", "❄︎ SnowPals v0.2", false, None::<&str>)?;
 
     let menu = Menu::with_items(
         app,
@@ -72,9 +97,14 @@ pub fn build_tray(app: &AppHandle, initial: &Settings) -> tauri::Result<()> {
             &pause_item,
             &intensity_sub,
             &critters_item,
-            &clear_item,
-            &autostart_item,
+            &festive_item,
             &sep2,
+            &summon_santa_item,
+            &summon_plow_item,
+            &reset_critters_item,
+            &clear_item,
+            &sep3,
+            &autostart_item,
             &quit_item,
         ],
     )?;
@@ -84,6 +114,7 @@ pub fn build_tray(app: &AppHandle, initial: &Settings) -> tauri::Result<()> {
     let m_clone = int_medium.clone();
     let l_clone = int_large.clone();
     let critters_clone = critters_item.clone();
+    let festive_clone = festive_item.clone();
     let autostart_clone = autostart_item.clone();
 
     let mut builder = TrayIconBuilder::with_id("main-tray")
@@ -97,6 +128,15 @@ pub fn build_tray(app: &AppHandle, initial: &Settings) -> tauri::Result<()> {
                 }
                 "clear" => {
                     let _ = app.emit("clear", ());
+                }
+                "summon_santa" => {
+                    let _ = app.emit("summon_santa", ());
+                }
+                "summon_plow" => {
+                    let _ = app.emit("summon_plow", ());
+                }
+                "reset_critters" => {
+                    let _ = app.emit("reset_critters", ());
                 }
                 "pause" => {
                     let updated = {
@@ -133,6 +173,17 @@ pub fn build_tray(app: &AppHandle, initial: &Settings) -> tauri::Result<()> {
                         let mut s = state.settings.lock().unwrap();
                         s.critters = !s.critters;
                         let _ = critters_clone.set_checked(s.critters);
+                        s.clone()
+                    };
+                    config::save(app, &updated);
+                    let _ = app.emit("settings", &updated);
+                }
+                "festive" => {
+                    let updated = {
+                        let state = app.state::<AppState>();
+                        let mut s = state.settings.lock().unwrap();
+                        s.festive = !s.festive;
+                        let _ = festive_clone.set_checked(s.festive);
                         s.clone()
                     };
                     config::save(app, &updated);

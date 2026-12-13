@@ -1,6 +1,17 @@
 import type { FxPool } from "../fx.ts";
+import { getSprites } from "../sprites.ts";
 import type { World } from "../world.ts";
 import { enterIdle, type Critter } from "./base.ts";
+import {
+  LINE_WARM,
+  computeRigPose,
+  drawBeanBody,
+  drawChibiFace,
+  drawGroundShadow,
+  drawMochiHead,
+  paintShape,
+  traceMochiHead,
+} from "./rig.ts";
 
 export function startReindeerSpecial(c: Critter, world: World): boolean {
   const pile = c.pileId ? world.pileAt(c.pileId) : undefined;
@@ -21,7 +32,6 @@ export function stepReindeerSpecial(c: Critter, dt: number, world: World, fx: Fx
   c.stateT -= dt;
   c.special.phase += dt;
 
-  // Joyful prance + nose glow sneeze burst halfway
   const speed = 52;
   const nextX = c.x + c.dir * speed * dt;
   if (nextX > pile.x + 16 && nextX < pile.x + pile.w - 16 && !pile.isOccludedAt(nextX)) {
@@ -44,105 +54,156 @@ export function stepReindeerSpecial(c: Critter, dt: number, world: World, fx: Fx
 }
 
 export function drawReindeer(ctx: CanvasRenderingContext2D, c: Critter, t: number): void {
-  const hop = c.state === "stroll" ? Math.abs(Math.sin(c.walkPhase)) * 4 : 0;
-  const sx = c.dir * (1 + c.squash);
-  const sy = 1 - c.squash;
+  const pose = computeRigPose(c, t);
+  const hop = c.state === "stroll" ? Math.abs(Math.sin(c.walkPhase)) * 3.8 : 0;
+  const sq = c.squash + pose.breathSquash;
 
   ctx.save();
-  ctx.translate(c.x, c.y - hop);
-  ctx.scale(sx, sy);
+  ctx.translate(c.x, c.y);
+  drawGroundShadow(ctx, 12.2);
+  ctx.translate(0, -hop - pose.bodyY * 0.65);
+  ctx.scale(c.dir * pose.scale * (1 + sq), pose.scale * (1 - sq));
+  ctx.rotate(pose.bodyRot);
 
-  if (c.state === "hit") ctx.rotate(-0.2);
-
-  // Legs
-  const swing = c.state === "stroll" || c.state === "special" ? Math.sin(c.walkPhase) * 3 : 0;
-  ctx.fillStyle = "#7a4e2d";
-  ctx.fillRect(-6.5 + swing, -8, 2.8, 8);
-  ctx.fillRect(-2 - swing, -8, 2.8, 8);
-  ctx.fillRect(2.5 + swing, -8, 2.8, 8);
-  ctx.fillRect(6 - swing, -8, 2.8, 8);
-  // Hooves
-  ctx.fillStyle = "#3b2314";
-  ctx.fillRect(-6.5 + swing, -2, 2.8, 2);
-  ctx.fillRect(6 - swing, -2, 2.8, 2);
-
-  // Tail
-  ctx.fillStyle = "#f7eadc";
+  // Fluffy cream fawn tail
   ctx.beginPath();
-  ctx.arc(-10.5, -13, 2.8, 0, Math.PI * 2);
+  ctx.arc(-9.6, -10.5, 3.6, 0, Math.PI * 2);
+  paintShape(ctx, "#fcf1e1", LINE_WARM, 1.25);
+
+  // Stubby dark hooves
+  ctx.beginPath();
+  ctx.ellipse(-4.6 + pose.footL.x, -2.5 + pose.footL.y, 3.1, 2.8, 0, 0, Math.PI * 2);
+  paintShape(ctx, "#45291c", LINE_WARM, 1.2);
+  ctx.beginPath();
+  ctx.ellipse(4.8 + pose.footR.x, -2.5 + pose.footR.y, 3.1, 2.8, 0, 0, Math.PI * 2);
+  paintShape(ctx, "#573424", LINE_WARM, 1.2);
+
+  // Plump milk-chocolate fawn bean body + cream belly & cute fawn back spots
+  drawBeanBody(ctx, {
+    w: 9.8,
+    h: 8.2,
+    y: -10.4,
+    fill: "#b57445",
+    shade: "#995c32",
+    bellyColor: "#fcf1e1",
+    stroke: LINE_WARM,
+  });
+  ctx.fillStyle = "rgba(255, 244, 224, 0.85)";
+  ctx.beginPath();
+  ctx.arc(-4.6, -13.0, 1.4, 0, Math.PI * 2);
+  ctx.arc(-1.8, -14.4, 1.1, 0, Math.PI * 2);
   ctx.fill();
 
-  // Body
-  ctx.fillStyle = "#9c673c";
+  // Articulated front hoof
+  ctx.save();
+  ctx.translate(6.6, -10.0);
+  ctx.rotate(pose.pawRot * 0.55);
   ctx.beginPath();
-  ctx.ellipse(0, -13, 10.5, 7.2, 0, 0, Math.PI * 2);
-  ctx.fill();
-  // Cream belly
-  ctx.fillStyle = "#ecd7be";
+  ctx.ellipse(2.0, 0.4, 3.2, 2.3, 0.18, 0, Math.PI * 2);
+  paintShape(ctx, "#b57445", LINE_WARM, 1.2);
+  ctx.restore();
+
+  // Holly-green collar + gleaming golden bell
   ctx.beginPath();
-  ctx.ellipse(1, -10.5, 6.5, 3.8, 0, 0, Math.PI * 2);
+  ctx.moveTo(-7.2, -17.0);
+  ctx.quadraticCurveTo(0.5, -14.6, 7.6, -17.0);
+  ctx.quadraticCurveTo(8.4, -14.6, 7.0, -13.6);
+  ctx.quadraticCurveTo(0.5, -11.4, -6.6, -13.6);
+  ctx.closePath();
+  paintShape(ctx, "#229152", LINE_WARM, 1.2);
+  ctx.beginPath();
+  ctx.arc(4.8, -12.8, 2.6, 0, Math.PI * 2);
+  paintShape(ctx, "#ffd854", LINE_WARM, 1.15);
+  ctx.fillStyle = "#fff8d6";
+  ctx.beginPath();
+  ctx.arc(4.1, -13.5, 0.85, 0, Math.PI * 2);
   ctx.fill();
 
-  // Festive collar with little golden bell
-  ctx.fillStyle = "#d93838";
-  ctx.beginPath();
-  ctx.roundRect(1, -19.5, 9, 3.2, 1.5);
-  ctx.fill();
-  ctx.fillStyle = "#ffd64a";
-  ctx.beginPath();
-  ctx.arc(8.5, -16, 2.2, 0, Math.PI * 2);
-  ctx.fill();
+  // Oversized 3/4 mochi baby reindeer head!
+  ctx.save();
+  ctx.translate(1.2, -24.0 - pose.headY * 0.45);
+  ctx.rotate(pose.headRot);
 
-  // Head
-  ctx.fillStyle = "#9c673c";
-  ctx.beginPath();
-  ctx.ellipse(5, -24, 7.5, 6.2, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Antlers
-  ctx.strokeStyle = "#5c391f";
-  ctx.lineWidth = 1.8;
-  ctx.lineCap = "round";
-  ctx.beginPath();
-  ctx.moveTo(2, -29);
-  ctx.lineTo(-1, -37);
-  ctx.moveTo(0, -34);
-  ctx.lineTo(-4, -35.5);
-  ctx.moveTo(6, -29);
-  ctx.lineTo(9, -37);
-  ctx.moveTo(8, -34);
-  ctx.lineTo(12, -35.5);
-  ctx.stroke();
-
-  // Eye
-  if (c.isBlinking || c.state === "hit") {
-    ctx.strokeStyle = "#221610";
-    ctx.lineWidth = 1.3;
+  // Plush rounded golden antlers (filled & outlined, never thin sticks!)
+  for (const sx of [-1, 1]) {
+    ctx.save();
+    ctx.translate(sx * 4.4, -7.8);
+    ctx.scale(sx, 1);
     ctx.beginPath();
-    ctx.moveTo(5.5, -25);
-    ctx.lineTo(8.5, -25);
-    ctx.stroke();
-  } else {
-    ctx.fillStyle = "#221610";
-    ctx.beginPath();
-    ctx.arc(7, -25, 1.6, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = "#ffffff";
-    ctx.beginPath();
-    ctx.arc(7.5, -25.5, 0.55, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.moveTo(-1.8, 1.5);
+    ctx.quadraticCurveTo(-2.2, -4.5, 0.5, -9.2);
+    ctx.arc(2.0, -9.2, 1.6, Math.PI, 0);
+    ctx.quadraticCurveTo(3.4, -6.8, 2.8, -5.2);
+    ctx.quadraticCurveTo(5.2, -6.8, 6.2, -5.5);
+    ctx.arc(5.8, -4.2, 1.4, -Math.PI * 0.4, Math.PI * 0.6);
+    ctx.quadraticCurveTo(3.6, -3.5, 2.0, -2.5);
+    ctx.quadraticCurveTo(1.8, 0.2, 1.6, 1.5);
+    ctx.closePath();
+    paintShape(ctx, "#ebc77c", LINE_WARM, 1.2);
+    ctx.restore();
   }
 
-  // Glowing red nose!
-  const glow = c.special.noseGlowT > 0 ? 0.85 + Math.sin(t * 24) * 0.15 : 0.35 + Math.sin(t * 3.5) * 0.15;
-  ctx.fillStyle = `rgba(255, 65, 65, ${glow * 0.45})`;
+  // Floppy fawn ears with cream-pink insides
+  for (const [ex, rot] of [
+    [-9.2, -0.35 + pose.earRot],
+    [8.8, 0.35 - pose.earRot],
+  ]) {
+    ctx.save();
+    ctx.translate(ex, -3.5);
+    ctx.rotate(rot);
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 4.4, 2.6, 0, 0, Math.PI * 2);
+    paintShape(ctx, "#b57445", LINE_WARM, 1.25);
+    ctx.fillStyle = "#f7d5bc";
+    ctx.beginPath();
+    ctx.ellipse(0, 0.2, 2.4, 1.3, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  drawMochiHead(ctx, {
+    w: 11.4,
+    h: 9.2,
+    fill: "#b57445",
+    shade: "#995c32",
+    stroke: LINE_WARM,
+  });
+
+  // Heart-shaped cream snout & cheek mask
+  ctx.save();
+  traceMochiHead(ctx, 11.4, 9.2);
+  ctx.clip();
+  ctx.fillStyle = "#fcf1e1";
   ctx.beginPath();
-  ctx.arc(12.8, -22.5, c.special.noseGlowT > 0 ? 6.5 : 4.2, 0, Math.PI * 2);
+  ctx.ellipse(2.6, 4.2, 6.4, 4.6, 0, 0, Math.PI * 2);
   ctx.fill();
-  ctx.fillStyle = "#ff3b3b";
+  ctx.restore();
+  traceMochiHead(ctx, 11.4, 9.2);
+  ctx.strokeStyle = LINE_WARM;
+  ctx.lineWidth = 1.35;
+  ctx.stroke();
+
+  drawChibiFace(ctx, {
+    cx: 2.2,
+    cy: 0.9,
+    spread: 4.0,
+    mood: pose.mood,
+    muzzle: pose.openMouth ? "o" : "smile",
+    noseY: 1.8,
+  });
+
+  // Glowing ruby Rudolph nose with soft pre-baked halo + white gloss dot!
+  const { redGlow } = getSprites();
+  const glowSz = c.special.noseGlowT > 0 ? 18 + Math.sin(t * 22) * 3 : 13 + Math.sin(t * 3.5) * 2;
+  ctx.drawImage(redGlow, 3.8 - glowSz * 0.5, 1.7 - glowSz * 0.5, glowSz, glowSz);
   ctx.beginPath();
-  ctx.arc(12.8, -22.5, 2.3, 0, Math.PI * 2);
+  ctx.arc(3.8, 1.7, 2.7, 0, Math.PI * 2);
+  paintShape(ctx, "#f0323c", LINE_WARM, 1.1);
+  ctx.fillStyle = "rgba(255, 232, 232, 0.9)";
+  ctx.beginPath();
+  ctx.arc(3.0, 1.0, 0.9, 0, Math.PI * 2);
   ctx.fill();
 
+  ctx.restore();
   ctx.restore();
 }

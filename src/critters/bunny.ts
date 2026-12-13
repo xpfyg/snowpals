@@ -1,6 +1,15 @@
 import type { FxPool } from "../fx.ts";
 import type { World } from "../world.ts";
 import { enterIdle, type Critter } from "./base.ts";
+import {
+  LINE_COOL,
+  computeRigPose,
+  drawBeanBody,
+  drawChibiFace,
+  drawGroundShadow,
+  drawMochiHead,
+  paintShape,
+} from "./rig.ts";
 
 export function startBunnySpecial(c: Critter, world: World): boolean {
   const pile = c.pileId ? world.pileAt(c.pileId) : undefined;
@@ -25,7 +34,6 @@ export function stepBunnySpecial(c: Critter, dt: number, world: World, fx: FxPoo
   c.special.phase += dt;
   c.y = pile.surfaceY(c.x);
 
-  // Halfway through burrow, pop up at a new x on the same pile
   if (!c.special.burrowMoved && c.stateT <= 0.65) {
     c.special.burrowMoved = true;
     fx.spawnSnowPuff(c.x, c.y - 2, 6, 65);
@@ -50,98 +58,134 @@ export function stepBunnySpecial(c: Critter, dt: number, world: World, fx: FxPoo
 }
 
 export function drawBunny(ctx: CanvasRenderingContext2D, c: Critter, t: number): void {
-  const hop = c.state === "stroll" ? Math.abs(Math.sin(c.walkPhase)) * 7 : 0;
-  const breath = Math.sin(t * 3 + c.id) * 0.6;
-  const sx = c.dir * (1 + c.squash);
-  const sy = 1 - c.squash;
+  const pose = computeRigPose(c, t);
+  const hop = c.state === "stroll" ? Math.abs(Math.sin(c.walkPhase)) * 6.5 : 0;
+  const sq = c.squash + pose.breathSquash;
 
   ctx.save();
-  ctx.translate(c.x, c.y - hop - breath);
-  ctx.scale(sx, sy);
+  ctx.translate(c.x, c.y);
 
-  // If burrowed, only show wiggling ears peeking out of the snow!
   if (c.special.burrowed) {
-    const wig = Math.sin(t * 10) * 0.12;
-    drawEar(ctx, -4, -3, -0.18 + wig);
-    drawEar(ctx, 4, -3, 0.16 - wig);
+    ctx.scale(c.dir * pose.scale, pose.scale);
+    const wig = Math.sin(t * 10) * 0.14;
+    drawBunnyEar(ctx, -3.5, -2, -0.18 + wig, false);
+    drawBunnyEar(ctx, 4.0, -2, 0.16 - wig, true);
     ctx.restore();
     return;
   }
 
-  if (c.state === "hit") ctx.rotate(-0.22);
+  drawGroundShadow(ctx, Math.max(7, 11.5 - hop * 0.4));
+  ctx.translate(0, -hop - pose.bodyY * 0.55);
+  ctx.scale(c.dir * pose.scale * (1 + sq), pose.scale * (1 - sq));
+  ctx.rotate(pose.bodyRot);
 
-  // Fluffy tail
-  ctx.fillStyle = "#ffffff";
+  // Fluffy cotton puff tail
   ctx.beginPath();
-  ctx.arc(-9.5, -7, 4.2, 0, Math.PI * 2);
-  ctx.fill();
+  ctx.arc(-9.2, -7.2, 4.2, 0, Math.PI * 2);
+  paintShape(ctx, "#fffdf9", LINE_COOL, 1.25);
 
-  // Body
-  ctx.fillStyle = "#fbfdff";
-  ctx.strokeStyle = "rgba(180, 200, 224, 0.65)";
-  ctx.lineWidth = 1;
+  // Chubby hind paws
   ctx.beginPath();
-  ctx.ellipse(0, -10, 9.5, 9, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.stroke();
-
-  // Head
+  ctx.ellipse(-4.2 + pose.footL.x, -2.2 + pose.footL.y, 3.8, 2.4, 0, 0, Math.PI * 2);
+  paintShape(ctx, "#edf3fb", LINE_COOL, 1.25);
   ctx.beginPath();
-  ctx.arc(2, -20, 7.6, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.stroke();
+  ctx.ellipse(4.4 + pose.footR.x, -2.2 + pose.footR.y, 3.8, 2.4, 0, 0, Math.PI * 2);
+  paintShape(ctx, "#fffdf9", LINE_COOL, 1.25);
 
-  // Long ears with pink tips
-  const earWig = c.hover ? Math.sin(t * 12) * 0.18 : 0;
-  drawEar(ctx, -1, -26, -0.22 + earWig);
-  drawEar(ctx, 4, -26, 0.12 - earWig);
+  // Compact cream-mochi bean body
+  drawBeanBody(ctx, {
+    w: 9.2,
+    h: 8.2,
+    y: -10.2,
+    fill: "#fffdf9",
+    shade: "#e5edf8",
+    stroke: LINE_COOL,
+  });
 
-  // Eye
-  if (c.isBlinking || c.state === "hit") {
-    ctx.strokeStyle = "#2b2530";
-    ctx.lineWidth = 1.3;
-    ctx.beginPath();
-    ctx.moveTo(4, -21);
-    ctx.lineTo(7, -21);
-    ctx.stroke();
-  } else {
-    ctx.fillStyle = "#2b2530";
-    ctx.beginPath();
-    ctx.arc(5.5, -21, 1.7, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = "#ffffff";
-    ctx.beginPath();
-    ctx.arc(6.0, -21.5, 0.6, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  // Pink nose & blush
-  ctx.fillStyle = "#ff8fa8";
+  // Articulated front paw
+  ctx.save();
+  ctx.translate(6.4, -10.2);
+  ctx.rotate(pose.pawRot * 0.6);
   ctx.beginPath();
-  ctx.arc(9.2, -19.2, 1.4, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = "rgba(255, 160, 185, 0.5)";
-  ctx.beginPath();
-  ctx.ellipse(4.2, -18.2, 2.2, 1.2, 0, 0, Math.PI * 2);
-  ctx.fill();
+  ctx.ellipse(2.0, 0.4, 3.3, 2.3, 0.18, 0, Math.PI * 2);
+  paintShape(ctx, "#fffdf9", LINE_COOL, 1.25);
+  ctx.restore();
 
+  // Festive crimson satin ribbon collar & gleaming gold bell
+  ctx.beginPath();
+  ctx.moveTo(-7.6, -16.8);
+  ctx.quadraticCurveTo(0, -14.6, 7.6, -16.8);
+  ctx.quadraticCurveTo(8.2, -14.4, 7.0, -13.6);
+  ctx.quadraticCurveTo(0, -11.6, -7.0, -13.6);
+  ctx.quadraticCurveTo(-8.2, -14.4, -7.6, -16.8);
+  ctx.closePath();
+  paintShape(ctx, "#e54362", LINE_COOL, 1.2);
+  ctx.beginPath();
+  ctx.arc(3.8, -12.6, 2.3, 0, Math.PI * 2);
+  paintShape(ctx, "#ffd954", LINE_COOL, 1.1);
+
+  // Oversized 3/4 mochi bunny head with asymmetric plush ears (one perky, one gently lop-bent!)
+  ctx.save();
+  ctx.translate(0.8, -23.0 - pose.headY * 0.45);
+  ctx.rotate(pose.headRot);
+
+  drawBunnyEar(ctx, -4.0, -7.2, -0.22 + pose.earRot, true);
+  drawBunnyEar(ctx, 3.8, -7.6, 0.14 - pose.earRot, false);
+
+  drawMochiHead(ctx, {
+    w: 11.4,
+    h: 9.2,
+    fill: "#fffdf9",
+    shade: "#e7eef9",
+    stroke: LINE_COOL,
+  });
+
+  drawChibiFace(ctx, {
+    cx: 2.2,
+    cy: 1.3,
+    spread: 4.1,
+    mood: pose.mood,
+    muzzle: pose.openMouth ? "o" : "w",
+    noseColor: "#ff88a4",
+    noseY: 1.9,
+  });
+
+  ctx.restore();
   ctx.restore();
 }
 
-function drawEar(ctx: CanvasRenderingContext2D, x: number, y: number, angle: number): void {
+function drawBunnyEar(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  angle: number,
+  lopTip: boolean,
+): void {
   ctx.save();
   ctx.translate(x, y);
   ctx.rotate(angle);
-  ctx.fillStyle = "#fbfdff";
-  ctx.strokeStyle = "rgba(180, 200, 224, 0.7)";
-  ctx.lineWidth = 0.9;
-  ctx.beginPath();
-  ctx.ellipse(0, -6.5, 2.7, 7.2, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.stroke();
-  ctx.fillStyle = "#ffb3c6";
-  ctx.beginPath();
-  ctx.ellipse(0, -7, 1.4, 4.5, 0, 0, Math.PI * 2);
-  ctx.fill();
+
+  if (lopTip) {
+    // Endearing gently folded ear tip!
+    ctx.beginPath();
+    ctx.moveTo(-2.8, 1.5);
+    ctx.bezierCurveTo(-4.2, -6.5, -2.4, -13.2, 0.5, -13.5);
+    ctx.bezierCurveTo(3.4, -13.8, 4.8, -9.8, 2.6, -5.8);
+    ctx.quadraticCurveTo(3.4, -2.5, 2.6, 1.5);
+    ctx.closePath();
+    paintShape(ctx, "#fffdf9", LINE_COOL, 1.3);
+    ctx.fillStyle = "#ffbfd0";
+    ctx.beginPath();
+    ctx.ellipse(-0.2, -6.2, 1.4, 4.4, -0.1, 0, Math.PI * 2);
+    ctx.fill();
+  } else {
+    ctx.beginPath();
+    ctx.ellipse(0, -6.8, 3.2, 8.2, 0, 0, Math.PI * 2);
+    paintShape(ctx, "#fffdf9", LINE_COOL, 1.3);
+    ctx.fillStyle = "#ffbfd0";
+    ctx.beginPath();
+    ctx.ellipse(0.1, -6.8, 1.5, 5.2, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
   ctx.restore();
 }

@@ -1,6 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { CritterDirector } from "./critters/director.ts";
+import { GiftManager } from "./festive/gifts.ts";
+import { SnowplowManager } from "./festive/plow.ts";
+import { SkyEventsManager } from "./festive/sleigh.ts";
+import { ChristmasTreeManager } from "./festive/trees.ts";
 import { FxPool } from "./fx.ts";
 import { InputController } from "./input.ts";
 import { SnowSystem } from "./snow.ts";
@@ -30,12 +34,17 @@ const world = new World(screenW, screenH);
 const snow = new SnowSystem();
 const snowballs = new SnowballManager();
 const director = new CritterDirector();
+const trees = new ChristmasTreeManager();
+const gifts = new GiftManager();
+const sky = new SkyEventsManager();
+const plows = new SnowplowManager();
 const fx = new FxPool();
 
 let settings: Settings = {
   paused: false,
   intensity: "medium",
   critters: true,
+  festive: true,
   autostart: false,
 };
 
@@ -46,13 +55,33 @@ let accumulator = 0;
 let simTime = 0;
 const FIXED_DT = 1 / 60;
 
-const input = new InputController(canvas, world, snowballs, director, (on) => {
-  void invoke("set_interactive", { on });
+const treeDropCb = {
+  onDropGift: (x: number, y: number, vx: number, vy: number, style?: number) => {
+    gifts.spawnTossedGift(x, y, vx, vy, style);
+  },
+};
+
+const input = new InputController(canvas, world, snowballs, director, trees, gifts, {
+  onInteractiveChange: (on) => {
+    void invoke("set_interactive", { on });
+  },
+  onGiftClick: (g) => {
+    gifts.openGift(g, world, director, trees, fx, settings.critters);
+  },
+  onCritterTap: (c) => {
+    director.handleTap(c, simTime, fx);
+  },
+  onTreeTap: (tr) => {
+    trees.handleTap(tr, simTime, fx, treeDropCb);
+  },
 });
 
 function applySettings(next: Settings): void {
   settings = next;
   snow.setIntensity(settings.intensity, screenW, screenH);
+  trees.setEnabled(settings.festive, world);
+  sky.setEnabled(settings.festive);
+  plows.setEnabled(settings.festive);
   director.ensureSpawned(world, settings.critters);
   if (settings.paused) {
     stopLoop();
@@ -60,6 +89,21 @@ function applySettings(next: Settings): void {
   } else {
     startLoop();
   }
+}
+
+function handleSurfaces(payload: Surfaces): void {
+  const res = world.applySurfaces(payload, screenW, screenH);
+  if (res.shakenFlakes.length > 0) {
+    fx.addDroppedFlakes(res.shakenFlakes);
+  }
+  for (const pid of res.shakenPileIds) {
+    snowballs.shakePile(pid);
+    director.shakePile(pid);
+    trees.shakePile(pid);
+    gifts.shakePile(pid);
+  }
+  trees.syncSurfaces(world);
+  director.ensureSpawned(world, settings.critters);
 }
 
 function stepFixed(dt: number): void {
@@ -73,8 +117,12 @@ function stepFixed(dt: number): void {
       fx.spawnSparkles(x, y - 10, 6);
     },
   });
+  trees.step(dt, world, fx, treeDropCb);
+  sky.step(dt, world, gifts, fx);
   director.ensureSpawned(world, settings.critters);
-  director.step(dt, world, snowballs, fx, input.cursor);
+  director.step(dt, simTime, world, snowballs, fx, input.cursor, sky.sleigh !== null);
+  gifts.step(dt, simTime, world, director, trees, fx, settings.critters);
+  plows.step(dt, world, snowballs, director, fx);
   fx.step(dt);
 }
 
@@ -103,9 +151,9 @@ function render(): void {
     }
     ctx.font = "11px monospace";
     ctx.fillStyle = "rgba(0,0,0,0.75)";
-    ctx.fillRect(10, 32, 180, 20);
+    ctx.fillRect(10, 32, 220, 20);
     ctx.fillStyle = "#00ffaa";
-    ctx.fillText(`inner=${screenW}x${screenH}`, 16, 46);
+    ctx.fillText(`inner=${screenW}x${screenH} critters=${director.critters.length}`, 16, 46);
     for (const c of director.critters) {
       const label = `${c.kind} ${c.pileId ?? "air"} ${c.state}`;
       ctx.fillStyle = "rgba(0,0,0,0.7)";
@@ -116,10 +164,15 @@ function render(): void {
     ctx.restore();
   }
 
-  // Draw order: piles -> snowmen/balls -> critters -> flakes & fx
-  world.draw(ctx);
+  // Draw order: sky -> piles -> trees -> forts & snowballs/snowmen -> critters & cannons -> gifts -> snowplows -> flakes -> fx
+  sky.draw(ctx, simTime);
+  world.draw(ctx, simTime);
+  trees.draw(ctx, simTime);
+  director.drawForts(ctx, world);
   snowballs.draw(ctx);
   director.draw(ctx, world, simTime);
+  gifts.draw(ctx, simTime);
+  plows.draw(ctx, simTime);
   snow.draw(ctx);
   fx.draw(ctx);
 }
@@ -172,23 +225,10 @@ async function boot(): Promise<void> {
   } catch {
     // ignore
   }
-  try {
-    const loaded = await invoke<Settings>("get_settings");
-    applySettings(loaded);
-  } catch {
-    applySettings(settings);
-  }
 
+  // 1. Register event listeners first so no surfaces/settings events are missed
   await listen<Surfaces>("surfaces", (ev) => {
-    const res = world.applySurfaces(ev.payload, screenW, screenH);
-    if (res.shakenFlakes.length > 0) {
-      fx.addDroppedFlakes(res.shakenFlakes);
-    }
-    for (const pid of res.shakenPileIds) {
-      snowballs.shakePile(pid);
-      director.shakePile(pid);
-    }
-    director.ensureSpawned(world, settings.critters);
+    handleSurfaces(ev.payload);
   });
 
   await listen<CursorPos>("cursor", (ev) => {
@@ -202,8 +242,39 @@ async function boot(): Promise<void> {
   await listen("clear", () => {
     world.clearAll();
     snowballs.clear();
+    gifts.clear();
     fx.clear();
   });
+
+  await listen("summon_santa", () => {
+    sky.summonSanta(world);
+  });
+
+  await listen("summon_plow", () => {
+    plows.dispatch(world, fx, true);
+  });
+
+  await listen("reset_critters", () => {
+    if (settings.critters) {
+      director.resetToDefault(world, fx);
+    }
+  });
+
+  // 2. Synchronously fetch initial surfaces BEFORE spawning critters & trees so they land directly on Dock!
+  try {
+    const initialSurfaces = await invoke<Surfaces>("get_surfaces");
+    world.applySurfaces(initialSurfaces, screenW, screenH);
+  } catch {
+    // ignore
+  }
+
+  // 3. Load settings & start simulation
+  try {
+    const loaded = await invoke<Settings>("get_settings");
+    applySettings(loaded);
+  } catch {
+    applySettings(settings);
+  }
 }
 
 void boot();

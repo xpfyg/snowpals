@@ -1,6 +1,18 @@
 import type { FxPool } from "../fx.ts";
 import type { World } from "../world.ts";
 import { enterIdle, type Critter } from "./base.ts";
+import {
+  LINE_WARM,
+  computeRigPose,
+  drawBeanBody,
+  drawChibiFace,
+  drawGroundShadow,
+  drawKnitScarf,
+  drawMochiHead,
+  drawPlushEar,
+  paintShape,
+  traceMochiHead,
+} from "./rig.ts";
 
 export function startFoxSpecial(c: Critter, world: World): boolean {
   const pile = c.pileId ? world.pileAt(c.pileId) : undefined;
@@ -24,23 +36,20 @@ export function stepFoxSpecial(c: Critter, dt: number, world: World, fx: FxPool)
   c.stateT -= dt;
   c.special.phase += dt;
 
-  // 0..0.45s: pounce arc into snow
   if (c.special.phase < 0.45) {
     const u = c.special.phase / 0.45;
     c.x = c.special.startX + (c.special.targetX - c.special.startX) * u;
     const baseY = pile.surfaceY(c.x);
     c.y = baseY - Math.sin(u * Math.PI) * 32;
   } else if (c.special.phase < 1.45) {
-    // Head stuck in snow, wiggling legs & fluffy tail!
     if (c.special.phase - dt < 0.45) {
       fx.spawnSnowPuff(c.x, pile.surfaceY(c.x) - 2, 10, 95);
     }
     c.x = c.special.targetX;
     c.y = pile.surfaceY(c.x);
   } else {
-    // Pop out with snow on face for 2s
     if (c.special.phase - dt < 1.45) {
-      c.special.snowFaceT = 2.2;
+      c.special.snowFaceT = 2.4;
       c.squash = -0.22;
       fx.spawnSnowPuff(c.x, pile.surfaceY(c.x) - 8, 7, 70);
     }
@@ -53,141 +62,177 @@ export function stepFoxSpecial(c: Critter, dt: number, world: World, fx: FxPool)
 }
 
 export function drawFox(ctx: CanvasRenderingContext2D, c: Critter, t: number): void {
-  const bob = c.state === "stroll" ? Math.abs(Math.sin(c.walkPhase)) * 2.5 : 0;
-  const sx = c.dir * (1 + c.squash);
-  const sy = 1 - c.squash;
+  const pose = computeRigPose(c, t);
+  const sq = c.squash + pose.breathSquash;
 
   ctx.save();
-  ctx.translate(c.x, c.y - bob);
-  ctx.scale(sx, sy);
+  ctx.translate(c.x, c.y);
 
   // Head-down stuck in snow pose!
   if (c.state === "special" && c.special.phase >= 0.45 && c.special.phase < 1.45) {
-    const wig = Math.sin(t * 22) * 0.16;
-    ctx.rotate(wig);
-    // Fluffy tail waving in the air
-    ctx.fillStyle = "#eb6b2d";
+    drawGroundShadow(ctx, 11);
+    ctx.scale(c.dir * pose.scale, pose.scale);
+    ctx.rotate(Math.sin(t * 22) * 0.16);
     ctx.beginPath();
-    ctx.ellipse(-3, -24, 5.5, 11, -0.25, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = "#ffffff";
+    ctx.ellipse(-2.5, -24, 6.2, 11.2, -0.22, 0, Math.PI * 2);
+    paintShape(ctx, "#f47b38", LINE_WARM, 1.3);
     ctx.beginPath();
-    ctx.arc(-5, -33, 4.2, 0, Math.PI * 2);
-    ctx.fill();
-    // Rear body sticking up
-    ctx.fillStyle = "#eb6b2d";
+    ctx.arc(-4.8, -33.5, 4.6, 0, Math.PI * 2);
+    paintShape(ctx, "#fffaf2", LINE_WARM, 1.25);
     ctx.beginPath();
-    ctx.ellipse(0, -10, 8.5, 10, 0, 0, Math.PI * 2);
-    ctx.fill();
-    // Wiggling back paws
-    ctx.fillStyle = "#3a251c";
+    ctx.ellipse(0, -10, 8.8, 9.6, 0, 0, Math.PI * 2);
+    paintShape(ctx, "#f47b38", LINE_WARM, 1.3);
     ctx.beginPath();
-    ctx.ellipse(-6, -15 + Math.sin(t * 26) * 2, 2.5, 4.5, -0.4, 0, Math.PI * 2);
-    ctx.ellipse(6, -15 - Math.sin(t * 26) * 2, 2.5, 4.5, 0.4, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.ellipse(-6, -15 + Math.sin(t * 26) * 2, 2.5, 4.4, -0.4, 0, Math.PI * 2);
+    paintShape(ctx, "#4b2c22", LINE_WARM, 1.15);
+    ctx.beginPath();
+    ctx.ellipse(6, -15 - Math.sin(t * 26) * 2, 2.5, 4.4, 0.4, 0, Math.PI * 2);
+    paintShape(ctx, "#4b2c22", LINE_WARM, 1.15);
     ctx.restore();
     return;
   }
 
-  if (c.state === "hit") ctx.rotate(-0.2);
+  drawGroundShadow(ctx, 12.5);
+  ctx.translate(0, -pose.bodyY);
+  ctx.scale(c.dir * pose.scale * (1 + sq), pose.scale * (1 - sq));
+  ctx.rotate(pose.bodyRot);
 
-  // Big fluffy tail with white tip
+  // Giant cloud-like white-tipped S-curve brush tail
   ctx.save();
-  ctx.translate(-9, -8);
-  ctx.rotate(Math.sin(t * 4 + c.id) * 0.15 - 0.3);
-  ctx.fillStyle = "#eb6b2d";
+  ctx.translate(-8.0, -8.0);
+  ctx.rotate(-0.3 + pose.tailRot);
   ctx.beginPath();
-  ctx.ellipse(-5, -2, 8.5, 4.8, 0, 0, Math.PI * 2);
+  ctx.moveTo(0, 0);
+  ctx.bezierCurveTo(-5, -8.5, -14.5, -8.0, -16.5, -2.5);
+  ctx.bezierCurveTo(-18.0, 2.5, -9.5, 5.5, 0, 1.8);
+  ctx.closePath();
+  ctx.fillStyle = "#f47b38";
   ctx.fill();
-  ctx.fillStyle = "#ffffff";
+  ctx.save();
+  ctx.clip();
+  ctx.fillStyle = "#fffaf2";
   ctx.beginPath();
-  ctx.arc(-11.5, -2, 3.6, 0, Math.PI * 2);
+  ctx.arc(-14.2, -2.2, 5.6, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+  ctx.strokeStyle = LINE_WARM;
+  ctx.lineWidth = 1.3;
+  ctx.lineJoin = "round";
+  ctx.stroke();
+  ctx.restore();
+
+  // Dark cocoa little socks
+  ctx.beginPath();
+  ctx.ellipse(-4.2 + pose.footL.x, -2.2 + pose.footL.y, 3.4, 2.4, 0, 0, Math.PI * 2);
+  paintShape(ctx, "#4b2c22", LINE_WARM, 1.2);
+  ctx.beginPath();
+  ctx.ellipse(4.5 + pose.footR.x, -2.2 + pose.footR.y, 3.4, 2.4, 0, 0, Math.PI * 2);
+  paintShape(ctx, "#5c372b", LINE_WARM, 1.2);
+
+  // Stubby apricot-tangerine bean torso with cream tummy
+  drawBeanBody(ctx, {
+    w: 9.2,
+    h: 8.2,
+    y: -10.2,
+    fill: "#f47b38",
+    shade: "#db6222",
+    bellyColor: "#fff8ee",
+    stroke: LINE_WARM,
+  });
+
+  // Articulated front paw with cocoa mitten
+  ctx.save();
+  ctx.translate(6.2, -10.6);
+  ctx.rotate(pose.pawRot * 0.6);
+  ctx.beginPath();
+  ctx.ellipse(2.0, 0.2, 3.6, 2.3, 0.18, 0, Math.PI * 2);
+  paintShape(ctx, "#5c372b", LINE_WARM, 1.2);
+  ctx.restore();
+
+  // Snug pine-green knit scarf with gold stripes
+  drawKnitScarf(ctx, {
+    y: -16.8,
+    w: 8.0,
+    color: "#228b54",
+    stripeColor: "#ffd854",
+    stroke: LINE_WARM,
+    tailSwing: pose.tailRot * 0.35,
+  });
+
+  // Oversized 3/4 mochi fox head with curved velvet-tipped ears & cream cheek ruffs!
+  ctx.save();
+  ctx.translate(0.9, -23.4 - pose.headY * 0.45);
+  ctx.rotate(pose.headRot);
+
+  drawPlushEar(ctx, {
+    x: -6.0,
+    y: -6.2,
+    w: 4.2,
+    h: 8.4,
+    rot: -0.26 + pose.earRot,
+    fill: "#f47b38",
+    tipColor: "#4b2c22",
+    inner: "#fff5e6",
+    stroke: LINE_WARM,
+  });
+  drawPlushEar(ctx, {
+    x: 5.6,
+    y: -6.2,
+    w: 4.2,
+    h: 8.4,
+    rot: 0.22 - pose.earRot,
+    fill: "#f47b38",
+    tipColor: "#4b2c22",
+    inner: "#fff5e6",
+    stroke: LINE_WARM,
+  });
+
+  drawMochiHead(ctx, {
+    w: 11.6,
+    h: 9.2,
+    fill: "#f47b38",
+    shade: "#de6424",
+    stroke: LINE_WARM,
+  });
+
+  // Smooth cream lower-cheek ruffs clipped cleanly inside mochi head
+  ctx.save();
+  traceMochiHead(ctx, 11.6, 9.2);
+  ctx.clip();
+  ctx.fillStyle = "#fff8ee";
+  ctx.beginPath();
+  ctx.ellipse(-6.2, 4.4, 6.8, 5.2, 0.2, 0, Math.PI * 2);
+  ctx.ellipse(7.2, 4.4, 6.8, 5.2, -0.2, 0, Math.PI * 2);
+  ctx.ellipse(2.2, 5.6, 6.4, 4.6, 0, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
 
-  // Legs
-  const swing = c.state === "stroll" ? Math.sin(c.walkPhase) * 2.5 : 0;
-  ctx.fillStyle = "#3a251c";
-  ctx.fillRect(-5.5 + swing, -6, 3, 6);
-  ctx.fillRect(2.5 - swing, -6, 3, 6);
+  // Re-stroke head contour cleanly over cream ruffs
+  traceMochiHead(ctx, 11.6, 9.2);
+  ctx.strokeStyle = LINE_WARM;
+  ctx.lineWidth = 1.35;
+  ctx.stroke();
 
-  // Body
-  ctx.fillStyle = "#eb6b2d";
-  ctx.beginPath();
-  ctx.ellipse(0, -11, 9.5, 8.2, 0, 0, Math.PI * 2);
-  ctx.fill();
-  // Cream chest
-  ctx.fillStyle = "#fff5e8";
-  ctx.beginPath();
-  ctx.ellipse(3.5, -10.5, 5, 6, 0, 0, Math.PI * 2);
-  ctx.fill();
+  drawChibiFace(ctx, {
+    cx: 2.3,
+    cy: 1.2,
+    spread: 4.1,
+    mood: pose.mood,
+    muzzle: pose.openMouth ? "o" : "w",
+    noseColor: "#2d1d18",
+    noseY: 1.9,
+  });
 
-  // Green cozy winter scarf
-  ctx.fillStyle = "#2e9e66";
-  ctx.beginPath();
-  ctx.roundRect(-7, -17.5, 14, 3.8, 1.8);
-  ctx.fill();
-  ctx.fillRect(-6, -15, 3.5, 7);
-
-  // Head
-  ctx.fillStyle = "#eb6b2d";
-  ctx.beginPath();
-  ctx.ellipse(2, -22, 8.5, 7, 0, 0, Math.PI * 2);
-  ctx.fill();
-  // White cheeks
-  ctx.fillStyle = "#fff5e8";
-  ctx.beginPath();
-  ctx.ellipse(5, -20, 5.5, 3.6, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Pointy ears
-  ctx.fillStyle = "#eb6b2d";
-  ctx.beginPath();
-  ctx.moveTo(-4, -26);
-  ctx.lineTo(-1, -34);
-  ctx.lineTo(3, -27);
-  ctx.closePath();
-  ctx.fill();
-  ctx.beginPath();
-  ctx.moveTo(3, -27);
-  ctx.lineTo(7, -34);
-  ctx.lineTo(9, -26);
-  ctx.closePath();
-  ctx.fill();
-
-  // Eye
-  if (c.isBlinking || c.state === "hit") {
-    ctx.strokeStyle = "#1c1512";
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    ctx.moveTo(3.5, -22.5);
-    ctx.lineTo(6.8, -22.5);
-    ctx.stroke();
-  } else {
-    ctx.fillStyle = "#1c1512";
-    ctx.beginPath();
-    ctx.arc(5.2, -22.5, 1.7, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = "#ffffff";
-    ctx.beginPath();
-    ctx.arc(5.8, -23, 0.55, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  // Nose
-  ctx.fillStyle = "#221814";
-  ctx.beginPath();
-  ctx.arc(10.5, -20.5, 1.6, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Snow on face after diving!
+  // Fluffy snow powder on snout & crown after diving!
   if (c.special.snowFaceT > 0) {
-    ctx.fillStyle = "rgba(255, 255, 255, 0.92)";
     ctx.beginPath();
-    ctx.arc(9.5, -21.5, 3.4, 0, Math.PI * 2);
-    ctx.arc(6.5, -24.5, 2.2, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.arc(3.8, 1.5, 3.0, 0, Math.PI * 2);
+    paintShape(ctx, "#ffffff", "#b8cce6", 1.0);
+    ctx.beginPath();
+    ctx.arc(-1.0, -5.2, 2.3, 0, Math.PI * 2);
+    paintShape(ctx, "#ffffff", "#b8cce6", 1.0);
   }
 
+  ctx.restore();
   ctx.restore();
 }

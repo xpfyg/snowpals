@@ -23,6 +23,7 @@ export interface Settings {
   paused: boolean;
   intensity: Intensity;
   critters: boolean;
+  festive: boolean;
   autostart: boolean;
 }
 

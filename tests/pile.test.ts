@@ -35,4 +35,15 @@ describe("Pile", () => {
     assert.equal(p.h[3], 0);
     assert.equal(p.isOccludedAt(wx), true);
   });
+
+  it("tapers edge caps smoothly and dents footprints on snow", () => {
+    const p = new Pile("bar", "bar", 100, 900, 400, 15);
+    const mid = Math.floor(p.count / 2);
+    assert.ok(p.caps[0] < p.caps[mid], "left edge cap should taper below center");
+    assert.ok(p.caps[p.count - 1] < p.caps[mid], "right edge cap should taper below center");
+
+    p.h[mid] = 10;
+    p.dent(p.colX(mid), 2.0);
+    assert.ok(p.h[mid] < 9.0, "dent should compress snow at footprint");
+  });
 });

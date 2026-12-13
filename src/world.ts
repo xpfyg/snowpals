@@ -23,7 +23,7 @@ export class World {
   private ensureGround(): void {
     const existing = this.piles.get("ground");
     if (!existing) {
-      this.piles.set("ground", new Pile("ground", "ground", 0, this.screenH, this.screenW, 18));
+      this.piles.set("ground", new Pile("ground", "ground", 0, this.screenH, this.screenW, 22));
     } else if (existing.y !== this.screenH || Math.abs(existing.w - this.screenW) > 1) {
       existing.y = this.screenH;
       existing.resize(0, this.screenW);
@@ -69,13 +69,13 @@ export class World {
       seen.add("bar");
       const prev = this.piles.get("bar");
       if (!prev) {
-        this.piles.set("bar", new Pile("bar", "bar", s.bar.x, s.bar.y, s.bar.w, 12));
+        this.piles.set("bar", new Pile("bar", "bar", s.bar.x, s.bar.y, s.bar.w, 15));
       } else {
         const dy = s.bar.y - prev.y;
         if (Math.abs(dy) > 3) {
           shakenPileIds.push("bar");
           shakenFlakes.push(...prev.toDroppedFlakes(0));
-          this.piles.set("bar", new Pile("bar", "bar", s.bar.x, s.bar.y, s.bar.w, 12));
+          this.piles.set("bar", new Pile("bar", "bar", s.bar.x, s.bar.y, s.bar.w, 15));
         } else if (Math.abs(s.bar.x - prev.x) > 1 || Math.abs(s.bar.w - prev.w) > 1) {
           prev.resize(s.bar.x, s.bar.w);
         }
@@ -121,8 +121,15 @@ export class World {
             }
           }
         }
-        pile.occ[c] = occ ? 1 : 0;
-        if (occ) pile.h[c] = 0;
+        const nextOcc = occ ? 1 : 0;
+        if (pile.occ[c] !== nextOcc) {
+          pile.occ[c] = nextOcc;
+          pile.dirty = true;
+        }
+        if (occ && pile.h[c] !== 0) {
+          pile.h[c] = 0;
+          pile.dirty = true;
+        }
       }
     }
 
@@ -150,8 +157,15 @@ export class World {
             break;
           }
         }
-        ground.occ[c] = occ ? 1 : 0;
-        if (occ) ground.h[c] = 0;
+        const nextOcc = occ ? 1 : 0;
+        if (ground.occ[c] !== nextOcc) {
+          ground.occ[c] = nextOcc;
+          ground.dirty = true;
+        }
+        if (occ && ground.h[c] !== 0) {
+          ground.h[c] = 0;
+          ground.dirty = true;
+        }
       }
     }
   }
@@ -191,17 +205,17 @@ export class World {
     }
   }
 
-  draw(ctx: CanvasRenderingContext2D): void {
+  draw(ctx: CanvasRenderingContext2D, simTime = 0): void {
     // Draw ground first, then windows back-to-front, then bar on top
     const ground = this.piles.get("ground");
-    if (ground) ground.draw(ctx);
+    if (ground) ground.draw(ctx, simTime);
 
     for (let i = this.lastWindows.length - 1; i >= 0; i--) {
       const pile = this.piles.get(`w:${this.lastWindows[i].id}`);
-      if (pile) pile.draw(ctx);
+      if (pile) pile.draw(ctx, simTime);
     }
 
     const bar = this.piles.get("bar");
-    if (bar) bar.draw(ctx);
+    if (bar) bar.draw(ctx, simTime);
   }
 }

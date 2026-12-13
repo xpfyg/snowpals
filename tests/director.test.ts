@@ -1,50 +1,100 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { createCritter } from "../src/critters/base.ts";
-import { CritterDirector } from "../src/critters/director.ts";
+import { ALL_CRITTER_KINDS, createCritter } from "../src/critters/base.ts";
+import {
+  CritterDirector,
+  INITIAL_CRITTER_COUNT,
+  MAX_CRITTER_COUNT,
+} from "../src/critters/director.ts";
 import { FxPool } from "../src/fx.ts";
 import { SnowballManager } from "../src/snowball.ts";
 import { World } from "../src/world.ts";
 
 describe("CritterDirector", () => {
-  it("pairs two critters for a snowball fight only when distance and snow height qualify", () => {
+  it("supports 14 distinct critter kinds and spawns 3 on Dock bar by default", () => {
+    assert.equal(ALL_CRITTER_KINDS.length, 14);
+    assert.ok(ALL_CRITTER_KINDS.includes("tuxcat"));
+    assert.ok(ALL_CRITTER_KINDS.includes("puppy"));
+    const world = new World(1400, 900);
+    world.applySurfaces(
+      { windows: [], bar: { id: 1, x: 200, y: 830, w: 1000, h: 65 }, fullscreen: false },
+      1400,
+      900,
+    );
+    const dir = new CritterDirector();
+    dir.ensureSpawned(world, true);
+    assert.equal(dir.critters.length, INITIAL_CRITTER_COUNT);
+    for (const c of dir.critters) {
+      assert.equal(c.pileId, "bar");
+    }
+  });
+
+  it("relocates fallback-ground critters onto Dock bar once bar arrives", () => {
+    const world = new World(1400, 900);
+    const dir = new CritterDirector();
+    dir.ensureSpawned(world, true);
+    assert.equal(dir.critters[0].pileId, "ground");
+
+    world.applySurfaces(
+      { windows: [], bar: { id: 1, x: 200, y: 830, w: 1000, h: 65 }, fullscreen: false },
+      1400,
+      900,
+    );
+    dir.ensureSpawned(world, true);
+    for (const c of dir.critters) {
+      assert.equal(c.pileId, "bar");
+    }
+  });
+
+  it("pairs two critters for a snowball fight without requiring thick natural snow", () => {
     const world = new World(1000, 800);
     const dir = new CritterDirector();
     const a = createCritter(1, "penguin", 200, 800, "ground");
     const b = createCritter(2, "fox", 320, 800, "ground");
     dir.critters.push(a, b);
 
-    // Not enough snow yet
-    assert.equal(dir.findFightPair(world), null);
-
-    // Add snow under both
-    world.pileAt("ground")!.h.fill(5);
     const pair = dir.findFightPair(world);
     assert.ok(pair !== null);
     assert.equal(pair[0].id, 1);
     assert.equal(pair[1].id, 2);
 
-    // Too far apart (> 320 px)
-    b.x = 700;
+    // Too far apart (> 420 px)
+    b.x = 760;
     assert.equal(dir.findFightPair(world), null);
   });
 
-  it("requires sufficient snow depth (> 6) to start building a snowman and prefers bear", () => {
-    const world = new World(1000, 800);
-    const snowballs = new SnowballManager();
-    const dir = new CritterDirector();
-    dir.critters.push(
-      createCritter(1, "penguin", 260, 800, "ground"),
-      createCritter(2, "bear", 340, 800, "ground"),
+  it("unboxes new critters up to MAX_CRITTER_COUNT (6) and resets cleanly to 3", () => {
+    const world = new World(1400, 900);
+    world.applySurfaces(
+      { windows: [], bar: { id: 1, x: 200, y: 830, w: 1000, h: 65 }, fullscreen: false },
+      1400,
+      900,
     );
+    const dir = new CritterDirector();
+    const fx = new FxPool();
+    for (let i = 0; i < MAX_CRITTER_COUNT; i++) {
+      const c = dir.spawnUnboxedCritter(300, 700, "bar", fx);
+      assert.ok(c !== null);
+    }
+    assert.equal(dir.critters.length, MAX_CRITTER_COUNT);
+    assert.equal(dir.spawnUnboxedCritter(300, 700, "bar", fx), null);
 
-    world.pileAt("ground")!.h.fill(4);
-    assert.equal(dir.findBuildPair(world, snowballs), null);
+    dir.resetToDefault(world, fx);
+    assert.equal(dir.critters.length, INITIAL_CRITTER_COUNT);
+  });
 
-    world.pileAt("ground")!.h.fill(9);
-    const job = dir.findBuildPair(world, snowballs);
-    assert.ok(job !== null);
-    assert.equal(job.lead.kind, "bear");
+  it("deploys Christmas parachute when dropped from high altitude", () => {
+    const world = new World(1000, 800);
+    const dir = new CritterDirector();
+    const snowballs = new SnowballManager();
+    const fx = new FxPool();
+    const c = createCritter(1, "shiba", 400, 120, null);
+    c.state = "falling";
+    c.vy = 240;
+    dir.critters.push(c);
+
+    dir.step(1 / 60, 1.0, world, snowballs, fx, null);
+    assert.equal(c.parachute, true);
   });
 
   it("drops critters to ground when their window pile vanishes", () => {
@@ -59,13 +109,12 @@ describe("CritterDirector", () => {
     const fx = new FxPool();
     dir.critters.push(createCritter(1, "bunny", 200, 300, "w:5"));
 
-    // Window disappears
     world.applySurfaces({ windows: [], bar: null, fullscreen: false }, 1000, 800);
     dir.shakePile("w:5");
     assert.equal(dir.critters[0].state, "falling");
 
-    for (let i = 0; i < 120; i++) {
-      dir.step(1 / 60, world, snowballs, fx, null);
+    for (let i = 0; i < 420; i++) {
+      dir.step(1 / 60, i / 60, world, snowballs, fx, null);
     }
     assert.equal(dir.critters[0].pileId, "ground");
   });

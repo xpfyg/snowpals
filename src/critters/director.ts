@@ -5,17 +5,31 @@ import type { World } from "../world.ts";
 import {
   ALL_CRITTER_KINDS,
   createCritter,
+  drawLadder,
+  drawParachute,
   enterIdle,
   stepCritterPhysics,
   type Critter,
   type CritterKind,
 } from "./base.ts";
 import { drawBear, startBearSpecial, stepBearSpecial } from "./bear.ts";
+import { drawCritterOverlays } from "./rig.ts";
 import { drawBunny, startBunnySpecial, stepBunnySpecial } from "./bunny.ts";
+import { drawCat, startCatSpecial, stepCatSpecial } from "./cat.ts";
+import { drawElf, startElfSpecial, stepElfSpecial } from "./elf.ts";
 import { drawFox, startFoxSpecial, stepFoxSpecial } from "./fox.ts";
+import { drawGingerbread, startGingerbreadSpecial, stepGingerbreadSpecial } from "./gingerbread.ts";
 import { drawOwl, startOwlSpecial, stepOwlSpecial } from "./owl.ts";
 import { drawPenguin, startPenguinSpecial, stepPenguinSpecial } from "./penguin.ts";
+import { drawPuppy, startPuppySpecial, stepPuppySpecial } from "./puppy.ts";
 import { drawReindeer, startReindeerSpecial, stepReindeerSpecial } from "./reindeer.ts";
+import { drawSeal, startSealSpecial, stepSealSpecial } from "./seal.ts";
+import { drawShiba, startShibaSpecial, stepShibaSpecial } from "./shiba.ts";
+import { drawTuxcat, startTuxcatSpecial, stepTuxcatSpecial } from "./tuxcat.ts";
+import { drawYeti, startYetiSpecial, stepYetiSpecial } from "./yeti.ts";
+
+export const INITIAL_CRITTER_COUNT = 3;
+export const MAX_CRITTER_COUNT = 6;
 
 export interface SnowProjectile {
   x: number;
@@ -31,6 +45,29 @@ export interface SnowProjectile {
   willMiss: boolean;
   age: number;
   flightTime: number;
+  isCannon: boolean;
+  trail: { x: number; y: number }[];
+}
+
+export interface AmmoFort {
+  ownerId: number;
+  x: number;
+  pileId: string;
+  dir: 1 | -1;
+  balls: number; // 1..6 visible snowball pyramid
+  wallHp: number; // 0..2 mini curved snow wall
+  life: number;
+}
+
+export interface ActiveCannon {
+  x: number;
+  y: number;
+  pileId: string | null;
+  dir: 1 | -1;
+  age: number;
+  life: number;
+  fired: boolean;
+  recoil: number;
 }
 
 export interface BuildJob {
@@ -46,47 +83,219 @@ const PROJ_GRAVITY = 680;
 export class CritterDirector {
   critters: Critter[] = [];
   projectiles: SnowProjectile[] = [];
+  forts: AmmoFort[] = [];
+  cannons: ActiveCannon[] = [];
   buildJobs: BuildJob[] = [];
   private nextId = 1;
-  private socialTimer = 2.0;
+  private socialTimer = 2.6;
+  private spawnedOnFallbackGround = false;
 
   clear(): void {
     this.critters.length = 0;
     this.projectiles.length = 0;
+    this.forts.length = 0;
+    this.cannons.length = 0;
     this.buildJobs.length = 0;
+    this.spawnedOnFallbackGround = false;
   }
 
-  ensureSpawned(world: World, enabled: boolean, count = 4): void {
+  ensureSpawned(world: World, enabled: boolean, count = INITIAL_CRITTER_COUNT): void {
     if (!enabled) {
       if (this.critters.length > 0) this.clear();
       return;
     }
-    if (this.critters.length > 0) return;
 
-    // Prefer bar (Dock / taskbar), else ground
-    const spawnPile = world.pileAt("bar") ?? world.pileAt("ground");
-    if (!spawnPile) return;
+    const bar = world.pileAt("bar");
 
-    // Shuffle 6 kinds and pick `count`
-    const pool: CritterKind[] = [...ALL_CRITTER_KINDS];
-    for (let i = pool.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [pool[i], pool[j]] = [pool[j], pool[i]];
+    // If we initially had to fall back to ground and bar has now appeared, move initial critters onto Dock!
+    if (this.critters.length > 0) {
+      if (this.spawnedOnFallbackGround && bar) {
+        this.relocateCrittersToBar(bar);
+        this.spawnedOnFallbackGround = false;
+      }
+      return;
     }
-    const chosen = pool.slice(0, Math.min(count, pool.length));
-    const span = Math.max(40, spawnPile.w - 60);
+
+    const spawnPile = bar ?? world.pileAt("ground");
+    if (!spawnPile) return;
+    this.spawnedOnFallbackGround = !bar;
+
+    let chosen: CritterKind[];
+    if (this.nextId === 1 && count >= 2) {
+      const others = ALL_CRITTER_KINDS.filter((k) => k !== "tuxcat" && k !== "puppy");
+      for (let i = others.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [others[i], others[j]] = [others[j], others[i]];
+      }
+      chosen = ["tuxcat", "puppy", ...others.slice(0, Math.max(0, count - 2))];
+      for (let i = chosen.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [chosen[i], chosen[j]] = [chosen[j], chosen[i]];
+      }
+    } else {
+      const pool: CritterKind[] = [...ALL_CRITTER_KINDS];
+      for (let i = pool.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [pool[i], pool[j]] = [pool[j], pool[i]];
+      }
+      chosen = pool.slice(0, Math.min(count, pool.length));
+    }
+    const margin = Math.min(55, spawnPile.w * 0.12);
+    const span = Math.max(40, spawnPile.w - margin * 2);
 
     for (let i = 0; i < chosen.length; i++) {
       const frac = (i + 0.5) / chosen.length;
-      const x = spawnPile.x + 30 + frac * span;
+      const x = spawnPile.x + margin + frac * span;
       const y = spawnPile.surfaceY(x);
       this.critters.push(createCritter(this.nextId++, chosen[i], x, y, spawnPile.id));
     }
   }
 
+  private relocateCrittersToBar(bar: { id: string; x: number; w: number; surfaceY: (x: number) => number }): void {
+    const margin = Math.min(55, bar.w * 0.12);
+    const span = Math.max(40, bar.w - margin * 2);
+    const n = this.critters.length;
+    for (let i = 0; i < n; i++) {
+      const c = this.critters[i];
+      if (c.state === "dragged") continue;
+      const frac = (i + 0.5) / n;
+      c.x = bar.x + margin + frac * span;
+      c.y = bar.surfaceY(c.x);
+      c.pileId = bar.id;
+      enterIdle(c, 0.5, 1.5);
+    }
+  }
+
+  resetToDefault(world: World, fx: FxPool): void {
+    const prevKinds = new Set(this.critters.map((c) => c.kind));
+    this.clear();
+    const bar = world.pileAt("bar");
+    const spawnPile = bar ?? world.pileAt("ground");
+    if (!spawnPile) return;
+    this.spawnedOnFallbackGround = !bar;
+
+    const fresh = ALL_CRITTER_KINDS.filter((k) => !prevKinds.has(k));
+    const rest = ALL_CRITTER_KINDS.filter((k) => prevKinds.has(k));
+    for (const arr of [fresh, rest]) {
+      for (let i = arr.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [arr[i], arr[j]] = [arr[j], arr[i]];
+      }
+    }
+    const chosen = [...fresh, ...rest].slice(0, INITIAL_CRITTER_COUNT);
+    const margin = Math.min(64, spawnPile.w * 0.14);
+    const span = Math.max(40, spawnPile.w - margin * 2);
+
+    for (let i = 0; i < chosen.length; i++) {
+      const frac = (i + 0.5) / chosen.length;
+      const x = spawnPile.x + margin + frac * span;
+      const y = spawnPile.surfaceY(x);
+      this.critters.push(createCritter(this.nextId++, chosen[i], x, y, spawnPile.id));
+    }
+    for (const c of this.critters) {
+      fx.spawnHearts(c.x, c.y - 24, 2);
+    }
+  }
+
+  /** Spawn a brand-new critter jumping out of an unboxed gift! */
+  spawnUnboxedCritter(x: number, y: number, _pileId: string | null, fx: FxPool): Critter | null {
+    if (this.critters.length >= MAX_CRITTER_COUNT) return null;
+    const present = new Set(this.critters.map((c) => c.kind));
+    const missing = ALL_CRITTER_KINDS.filter((k) => !present.has(k));
+    const candidates = missing.length > 0 ? missing : ALL_CRITTER_KINDS;
+    const kind = candidates[Math.floor(Math.random() * candidates.length)];
+
+    const c = createCritter(this.nextId++, kind, x, y - 6, null);
+    c.state = "falling";
+    c.vy = -340;
+    c.vx = (Math.random() < 0.5 ? -1 : 1) * (40 + Math.random() * 45);
+    c.squash = -0.25;
+    c.bubble = { kind: "heart", age: 0, life: 1.2 };
+    this.critters.push(c);
+    fx.spawnHearts(x, y - 24, 3);
+    fx.spawnSparkles(x, y - 16, 6);
+    return c;
+  }
+
+  /** Trigger a festive cheer-jump across all grounded critters! */
+  cheerJumpAll(fx: FxPool): void {
+    for (const c of this.critters) {
+      if (c.state !== "dragged" && c.state !== "ladder" && c.state !== "falling") {
+        c.state = "falling";
+        c.pileId = null;
+        c.vy = -245 - Math.random() * 50;
+        c.vx = (Math.random() - 0.5) * 40;
+        c.squash = -0.2;
+        fx.spawnHearts(c.x, c.y - 26, 2);
+      }
+    }
+  }
+
+  /** Single / triple-click reaction on a critter! */
+  handleTap(c: Critter, simTime: number, fx: FxPool): void {
+    if (simTime - c.lastTapT < 2.0) {
+      c.tapCount += 1;
+    } else {
+      c.tapCount = 1;
+    }
+    c.lastTapT = simTime;
+
+    if (c.tapCount >= 3) {
+      c.tapCount = 0;
+      c.bubble = { kind: "heart", age: 0, life: 1.2 };
+      fx.spawnFirework(c.x, c.y - 54, 28);
+      this.cheerJumpAll(fx);
+      return;
+    }
+
+    c.bubble = { kind: "heart", age: 0, life: 0.9 };
+
+    c.reactionIdx = (c.reactionIdx + 1) % 3;
+    if (c.reactionIdx === 0) {
+      // Happy 360° flip jump + hearts
+      c.state = "falling";
+      c.pileId = null;
+      c.vy = -270;
+      c.vx = 0;
+      c.spinT = 0.46;
+      fx.spawnHearts(c.x, c.y - 26, 3);
+    } else if (c.reactionIdx === 1) {
+      // Jelly bounce + snow kick
+      c.squash = 0.32;
+      fx.spawnSnowPuff(c.x, c.y - 8, 10, 105);
+      fx.spawnSparkles(c.x, c.y - 22, 5);
+    } else {
+      // Hop and toss a playful snowball forward!
+      c.state = "falling";
+      c.pileId = null;
+      c.vy = -205;
+      c.vx = c.dir * 25;
+      this.launchProjectile(c, c.x + c.dir * 165, c.y - 12, null, false, true, false);
+      fx.spawnHearts(c.x, c.y - 24, 2);
+    }
+  }
+
+  /** Spawn a temporary red-gold snowball cannon firing a giant snowball! */
+  spawnCannon(x: number, y: number, pileId: string | null, dir: 1 | -1, world: World, fx: FxPool): void {
+    const cannon: ActiveCannon = {
+      x,
+      y,
+      pileId,
+      dir,
+      age: 0,
+      life: 2.6,
+      fired: false,
+      recoil: 0,
+    };
+    this.cannons.push(cannon);
+    fx.spawnSparkles(x, y - 14, 6);
+    // Keep world referenced cleanly if needed later
+    void world;
+  }
+
   shakePile(pileId: string): void {
     for (const c of this.critters) {
-      if (c.pileId === pileId && c.state !== "dragged" && c.state !== "falling") {
+      if (c.pileId === pileId && c.state !== "dragged" && c.state !== "falling" && c.state !== "ladder") {
         c.state = "falling";
         c.pileId = null;
         c.special.burrowed = false;
@@ -96,6 +305,7 @@ export class CritterDirector {
         c.vy = -70 - Math.random() * 60;
       }
     }
+    this.forts = this.forts.filter((f) => f.pileId !== pileId);
     this.buildJobs = this.buildJobs.filter((j) => j.pileId !== pileId);
   }
 
@@ -105,7 +315,7 @@ export class CritterDirector {
       if (c.special.burrowed) continue;
       const dx = x - c.x;
       const dy = y - (c.y - 16);
-      if (dx * dx + dy * dy <= 20 * 20) return c;
+      if (dx * dx + dy * dy <= 21 * 21) return c;
     }
     return null;
   }
@@ -140,8 +350,9 @@ export class CritterDirector {
           c.state = "hit";
           c.stateT = 0.85;
           c.squash = 0.3;
+          if (c.kind === "yeti") c.special.puffScale = 1.28;
           c.fightTargetId = null;
-          c.retaliateT = 1.05;
+          c.retaliateT = 1.0;
           fx.spawnStars(c.x, c.y - 28, 5);
           fx.spawnSnowPuff(b.x, b.y, 10, 90);
           hitIds.push(b.id);
@@ -154,7 +365,7 @@ export class CritterDirector {
     }
   }
 
-  /** Pure helper: find two critters eligible to start a snowball fight. */
+  /** Pure helper: find two critters eligible to stockpile snowballs & start a snowball fight! */
   findFightPair(world: World): [Critter, Critter] | null {
     const eligible = this.critters.filter(
       (c) => (c.state === "idle" || c.state === "stroll") && c.pileId !== null && c.kind !== "owl",
@@ -169,33 +380,31 @@ export class CritterDirector {
           (a.pileId === "ground" && b.pileId === "bar");
         if (!samePile && !barGroundPair) continue;
         const dist = Math.abs(a.x - b.x);
-        if (dist < 60 || dist > 320) continue;
-        const pa = world.pileAt(a.pileId!);
-        const pb = world.pileAt(b.pileId!);
-        if (!pa || !pb) continue;
-        if (pa.heightAt(a.x) > 2 && pb.heightAt(b.x) > 2) {
-          return [a, b];
-        }
+        if (dist < 50 || dist > 420) continue;
+        if (!world.pileAt(a.pileId!) || !world.pileAt(b.pileId!)) continue;
+        return [a, b];
       }
     }
     return null;
   }
 
   /** Pure helper: find a bear (or critter) + helper eligible to build a snowman. */
-  findBuildPair(world: World, snowballs: SnowballManager): { lead: Critter; helper: Critter; pileId: string; x: number } | null {
+  findBuildPair(
+    world: World,
+    snowballs: SnowballManager,
+  ): { lead: Critter; helper: Critter; pileId: string; x: number } | null {
     if (snowballs.snowmen.length >= 3 || this.buildJobs.length >= 1) return null;
     const eligible = this.critters.filter(
       (c) => (c.state === "idle" || c.state === "stroll") && c.pileId !== null && c.kind !== "owl",
     );
-    // Prefer polar bear cub as lead
     eligible.sort((a, b) => (a.kind === "bear" ? -1 : b.kind === "bear" ? 1 : 0));
 
     for (const lead of eligible) {
       const pile = world.pileAt(lead.pileId!);
-      if (!pile || pile.avgHeight(lead.x - 36, lead.x + 36) <= 6) continue;
+      if (!pile || pile.avgHeight(lead.x - 36, lead.x + 36) <= 5) continue;
       if (snowballs.snowmen.some((sm) => Math.abs(sm.x - lead.x) < 220)) continue;
       const helper = eligible.find(
-        (o) => o.id !== lead.id && o.pileId === lead.pileId && Math.abs(o.x - lead.x) < 200,
+        (o) => o.id !== lead.id && o.pileId === lead.pileId && Math.abs(o.x - lead.x) < 220,
       );
       if (helper) {
         const midX = Math.max(pile.x + 28, Math.min(pile.x + pile.w - 28, (lead.x + helper.x) * 0.5));
@@ -207,49 +416,52 @@ export class CritterDirector {
 
   step(
     dt: number,
+    simTime: number,
     world: World,
     snowballs: SnowballManager,
     fx: FxPool,
     cursor: CursorPos | null,
+    sleighOverhead = false,
   ): void {
     this.updateHover(cursor);
     this.checkUserBallHits(snowballs, fx);
 
-    // Step critters
+    const barCount = this.critters.filter((c) => c.pileId === "bar").length;
+
     for (const c of this.critters) {
-      // Retaliation countdown after user hits critter
+      c.sleighOverhead = sleighOverhead;
       if (c.retaliateT > 0 && (c.state === "idle" || c.state === "stroll")) {
         c.retaliateT -= dt;
         if (c.retaliateT <= 0 && cursor) {
           c.dir = cursor.x >= c.x ? 1 : -1;
           c.squash = -0.18;
-          this.launchProjectile(c, cursor.x, cursor.y, null, true, false);
+          this.launchProjectile(c, cursor.x, cursor.y, null, true, false, false);
         }
       }
 
-      stepCritterPhysics(c, dt, world, fx, (cr) => this.startSpecial(cr, world));
+      stepCritterPhysics(c, dt, simTime, world, fx, barCount, (cr) => this.startSpecial(cr, world));
 
       if (c.state === "special") {
         this.stepSpecial(c, dt, world, snowballs, fx);
+      } else if (c.state === "stockpile") {
+        this.stepStockpile(c, dt, world, fx);
       } else if (c.state === "fight") {
         this.stepFight(c, dt, world);
       }
     }
 
-    // Step snowman build jobs
+    this.stepForts(dt, world);
+    this.stepCannons(dt, world, fx);
     this.stepBuildJobs(dt, world, snowballs, fx);
-
-    // Step projectiles
-    this.stepProjectiles(dt, fx);
-
-    // Check greetings between strolling critters
+    this.stepProjectiles(dt, world, fx);
     this.checkGreetings(fx);
+    this.separateIdleCritters(world);
 
-    // Periodic social matchmaking (every 2.5s)
+    // Frequent social matchmaking (every 3.2s)
     this.socialTimer -= dt;
     if (this.socialTimer <= 0) {
-      this.socialTimer = 2.5;
-      this.runMatchmaking(world, snowballs);
+      this.socialTimer = 3.2;
+      this.runMatchmaking(world, snowballs, fx);
     }
   }
 
@@ -267,6 +479,22 @@ export class CritterDirector {
         return startOwlSpecial(c, world);
       case "reindeer":
         return startReindeerSpecial(c, world);
+      case "shiba":
+        return startShibaSpecial(c, world);
+      case "gingerbread":
+        return startGingerbreadSpecial(c, world);
+      case "elf":
+        return startElfSpecial(c, world);
+      case "cat":
+        return startCatSpecial(c, world);
+      case "tuxcat":
+        return startTuxcatSpecial(c, world);
+      case "puppy":
+        return startPuppySpecial(c, world);
+      case "seal":
+        return startSealSpecial(c, world);
+      case "yeti":
+        return startYetiSpecial(c, world);
     }
   }
 
@@ -296,12 +524,35 @@ export class CritterDirector {
       case "reindeer":
         stepReindeerSpecial(c, dt, world, fx);
         break;
+      case "shiba":
+        stepShibaSpecial(c, dt, world, snowballs, fx);
+        break;
+      case "gingerbread":
+        stepGingerbreadSpecial(c, dt, world, fx);
+        break;
+      case "elf":
+        stepElfSpecial(c, dt, world, fx);
+        break;
+      case "cat":
+        stepCatSpecial(c, dt, world, fx);
+        break;
+      case "tuxcat":
+        stepTuxcatSpecial(c, dt, world, fx);
+        break;
+      case "puppy":
+        stepPuppySpecial(c, dt, world, fx);
+        break;
+      case "seal":
+        stepSealSpecial(c, dt, world, fx);
+        break;
+      case "yeti":
+        stepYetiSpecial(c, dt, world, fx);
+        break;
     }
   }
 
-  private runMatchmaking(world: World, snowballs: SnowballManager): void {
-    // Try snowman build first (rarer, higher snow requirement)
-    if (Math.random() < 0.4) {
+  private runMatchmaking(world: World, snowballs: SnowballManager, fx: FxPool): void {
+    if (Math.random() < 0.3) {
       const build = this.findBuildPair(world, snowballs);
       if (build) {
         const jobIdx = this.buildJobs.length;
@@ -321,76 +572,120 @@ export class CritterDirector {
       }
     }
 
-    // Try snowball fight
     const pair = this.findFightPair(world);
     if (!pair) return;
     const [a, b] = pair;
-    const throws = 3 + Math.floor(Math.random() * 4); // 3..6
-    a.state = "fight";
-    a.fightTargetId = b.id;
-    a.fightThrowsLeft = throws;
-    a.fightCooldown = 0.2;
-    a.fightWindup = 0;
-    a.dir = b.x >= a.x ? 1 : -1;
+    const throws = 4 + Math.floor(Math.random() * 3); // 4..6
 
-    b.state = "fight";
-    b.fightTargetId = a.id;
-    b.fightThrowsLeft = throws;
-    b.fightCooldown = 0.9; // alternate
-    b.fightWindup = 0;
-    b.dir = a.x >= b.x ? 1 : -1;
+    this.beginFighterStockpile(a, b, throws, 0.25);
+    this.beginFighterStockpile(b, a, throws, 0.85);
 
-    // 25% chance a 3rd nearby critter (even owl from perch!) joins the fight
-    if (Math.random() < 0.25) {
+    // 20% chance one fighter wheels out a Red-Gold Snowball Cannon!
+    if (Math.random() < 0.2 && this.cannons.length < 2) {
+      const shooter = Math.random() < 0.5 ? a : b;
+      const target = shooter === a ? b : a;
+      const dir: 1 | -1 = target.x >= shooter.x ? 1 : -1;
+      this.spawnCannon(shooter.x + dir * 24, shooter.y, shooter.pileId, dir, world, fx);
+    }
+
+    // 35% chance a 3rd nearby critter joins the team snowball fight!
+    if (Math.random() < 0.35) {
       const third = this.critters.find(
         (c) =>
           c.id !== a.id &&
           c.id !== b.id &&
           (c.state === "idle" || c.state === "stroll") &&
           c.pileId !== null &&
-          Math.hypot(c.x - a.x, c.y - a.y) < 340,
+          Math.hypot(c.x - a.x, c.y - a.y) < 380,
       );
       if (third) {
         const tgt = Math.random() < 0.5 ? a : b;
-        third.state = "fight";
-        third.fightTargetId = tgt.id;
-        third.fightThrowsLeft = 2 + Math.floor(Math.random() * 3);
-        third.fightCooldown = 1.2;
-        third.fightWindup = 0;
-        third.dir = tgt.x >= third.x ? 1 : -1;
+        this.beginFighterStockpile(third, tgt, 3 + Math.floor(Math.random() * 3), 1.1);
       }
+    }
+  }
+
+  private beginFighterStockpile(c: Critter, target: Critter, throws: number, cooldown: number): void {
+    c.state = "stockpile";
+    c.stateT = 1.05;
+    c.fightTargetId = target.id;
+    c.fightThrowsLeft = throws;
+    c.fightCooldown = cooldown;
+    c.fightWindup = 0;
+    c.dir = target.x >= c.x ? 1 : -1;
+    // Create/refresh their snowball ammo pyramid + mini snow wall!
+    this.forts = this.forts.filter((f) => f.ownerId !== c.id);
+    if (c.pileId) {
+      this.forts.push({
+        ownerId: c.id,
+        x: c.x + c.dir * 16,
+        pileId: c.pileId,
+        dir: c.dir,
+        balls: 1,
+        wallHp: 2,
+        life: 16,
+      });
+    }
+  }
+
+  private stepStockpile(c: Critter, dt: number, world: World, fx: FxPool): void {
+    const pile = c.pileId ? world.pileAt(c.pileId) : undefined;
+    if (!pile) {
+      c.state = "falling";
+      return;
+    }
+    c.y = pile.surfaceY(c.x);
+    c.stateT -= dt;
+    c.walkPhase += dt * 18;
+    c.squash = Math.sin(c.walkPhase) * 0.14;
+
+    const fort = this.forts.find((f) => f.ownerId === c.id);
+    if (fort) {
+      fort.x = Math.max(pile.x + 12, Math.min(pile.x + pile.w - 12, c.x + c.dir * 16));
+      const u = Math.max(0, Math.min(1, 1 - c.stateT / 1.05));
+      fort.balls = Math.max(1, Math.min(c.fightThrowsLeft, Math.ceil(u * c.fightThrowsLeft)));
+    }
+    if (Math.random() < dt * 7) {
+      fx.spawnSnowPuff(c.x + c.dir * 12, c.y - 4, 2, 45);
+    }
+
+    if (c.stateT <= 0) {
+      c.state = "fight";
     }
   }
 
   private stepFight(c: Critter, dt: number, world: World): void {
     const target = this.critters.find((o) => o.id === c.fightTargetId);
     if (!target || target.state === "dragged" || c.fightThrowsLeft <= 0) {
-      enterIdle(c, 1.0, 2.2);
+      this.forts = this.forts.filter((f) => f.ownerId !== c.id);
+      enterIdle(c, 0.9, 2.0);
       return;
     }
     c.dir = target.x >= c.x ? 1 : -1;
 
     if (c.fightWindup > 0) {
       c.fightWindup -= dt;
-      c.squash = 0.14;
+      c.squash = 0.16;
       if (c.fightWindup <= 0) {
-        // Scoop snow from pile and throw!
         const pile = c.pileId ? world.pileAt(c.pileId) : undefined;
-        pile?.take(c.x, 8, 1.4);
-        const miss = Math.random() < 0.3;
-        const tx = target.x + (miss ? (Math.random() < 0.5 ? -28 : 28) : 0);
-        const ty = target.y - 16 + (miss ? -14 : 0);
-        this.launchProjectile(c, tx, ty, target.id, false, miss);
-        c.squash = -0.16;
+        pile?.take(c.x, 8, 1.0);
+        const fort = this.forts.find((f) => f.ownerId === c.id);
+        if (fort && fort.balls > 0) fort.balls -= 1;
+
+        const miss = Math.random() < 0.25;
+        const tx = target.x + (miss ? (Math.random() < 0.5 ? -26 : 26) : 0);
+        const ty = target.y - 16 + (miss ? -12 : 0);
+        this.launchProjectile(c, tx, ty, target.id, false, miss, false);
+        c.squash = -0.18;
         c.fightThrowsLeft -= 1;
-        c.fightCooldown = 1.25 + Math.random() * 0.4;
+        c.fightCooldown = 1.0 + Math.random() * 0.4;
       }
       return;
     }
 
     c.fightCooldown -= dt;
     if (c.fightCooldown <= 0) {
-      c.fightWindup = 0.4;
+      c.fightWindup = 0.35;
     }
   }
 
@@ -401,11 +696,12 @@ export class CritterDirector {
     targetId: number | null,
     targetCursor: boolean,
     willMiss: boolean,
+    isCannon: boolean,
   ): void {
     const sx = from.x + from.dir * 8;
     const sy = from.y - 18;
     const dist = Math.hypot(tx - sx, ty - sy);
-    const flightTime = Math.max(0.55, Math.min(0.9, 0.55 + dist / 900));
+    const flightTime = Math.max(0.5, Math.min(0.88, 0.5 + dist / 950));
     const vx = (tx - sx) / flightTime;
     const vy = (ty - sy) / flightTime - 0.5 * PROJ_GRAVITY * flightTime;
     this.projectiles.push({
@@ -413,7 +709,7 @@ export class CritterDirector {
       y: sy,
       vx,
       vy,
-      r: 3.5,
+      r: isCannon ? 9 : 4.5,
       fromId: from.id,
       targetId,
       targetCursor,
@@ -422,26 +718,107 @@ export class CritterDirector {
       willMiss,
       age: 0,
       flightTime,
+      isCannon,
+      trail: [{ x: sx, y: sy }],
     });
   }
 
-  private stepProjectiles(dt: number, fx: FxPool): void {
+  private stepForts(dt: number, world: World): void {
+    for (let i = this.forts.length - 1; i >= 0; i--) {
+      const f = this.forts[i];
+      f.life -= dt;
+      if (f.life <= 0 || !world.pileAt(f.pileId) || (f.balls <= 0 && f.wallHp <= 0)) {
+        this.forts.splice(i, 1);
+      }
+    }
+  }
+
+  private stepCannons(dt: number, world: World, fx: FxPool): void {
+    for (let i = this.cannons.length - 1; i >= 0; i--) {
+      const cn = this.cannons[i];
+      cn.age += dt;
+      if (cn.recoil > 0) cn.recoil = Math.max(0, cn.recoil - dt * 28);
+      if (cn.pileId) {
+        const p = world.pileAt(cn.pileId);
+        if (p) cn.y = p.surfaceY(cn.x);
+      }
+      if (!cn.fired && cn.age >= 0.45) {
+        cn.fired = true;
+        cn.recoil = 8;
+        const sx = cn.x + cn.dir * 16;
+        const sy = cn.y - 14;
+        const tx = Math.max(40, Math.min(world.screenW - 40, sx + cn.dir * 240));
+        const ty = cn.y - 12;
+        const flightTime = 0.72;
+        const vx = (tx - sx) / flightTime;
+        const vy = (ty - sy) / flightTime - 0.5 * PROJ_GRAVITY * flightTime;
+        this.projectiles.push({
+          x: sx,
+          y: sy,
+          vx,
+          vy,
+          r: 9,
+          fromId: -1,
+          targetId: null,
+          targetCursor: false,
+          tx,
+          ty,
+          willMiss: false,
+          age: 0,
+          flightTime,
+          isCannon: true,
+          trail: [{ x: sx, y: sy }],
+        });
+        fx.spawnSnowPuff(sx + cn.dir * 6, sy, 12, 130);
+        fx.spawnStars(sx + cn.dir * 6, sy - 4, 4);
+      }
+      if (cn.age >= cn.life) {
+        fx.spawnSparkles(cn.x, cn.y - 10, 4);
+        this.cannons.splice(i, 1);
+      }
+    }
+  }
+
+  private stepProjectiles(dt: number, world: World, fx: FxPool): void {
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const p = this.projectiles[i];
       p.age += dt;
       p.vy += PROJ_GRAVITY * dt;
       p.x += p.vx * dt;
       p.y += p.vy * dt;
+      p.trail.push({ x: p.x, y: p.y });
+      if (p.trail.length > 5) p.trail.shift();
 
       if (p.age >= p.flightTime) {
-        if (p.targetCursor || p.willMiss) {
+        if (p.isCannon) {
+          fx.spawnSnowPuff(p.x, p.y, 18, 160);
+          fx.spawnStars(p.x, p.y - 8, 6);
+          // Splash-hit nearby critters
+          for (const c of this.critters) {
+            if (Math.hypot(c.x - p.x, c.y - p.y) < 38 && c.state !== "dragged") {
+              c.state = "hit";
+              c.stateT = 0.85;
+              c.squash = 0.32;
+              if (c.kind === "yeti") c.special.puffScale = 1.3;
+              fx.spawnStars(c.x, c.y - 28, 4);
+            }
+          }
+        } else if (p.targetCursor || p.willMiss) {
           fx.spawnSnowPuff(p.x, p.y, 8, 85);
         } else if (p.targetId !== null) {
           const target = this.critters.find((c) => c.id === p.targetId);
-          if (target && target.state !== "dragged" && !target.special.burrowed) {
+          // Mini snow wall fort can block incoming shots!
+          const fort = target ? this.forts.find((f) => f.ownerId === target.id && f.wallHp > 0) : undefined;
+          if (fort && Math.random() < 0.45) {
+            fort.wallHp -= 1;
+            const pile = world.pileAt(fort.pileId);
+            const fy = pile ? pile.surfaceY(fort.x) - 8 : p.y;
+            fx.spawnSnowPuff(fort.x, fy, 10, 95);
+          } else if (target && target.state !== "dragged" && !target.special.burrowed) {
             target.state = "hit";
-            target.stateT = 0.8;
+            target.stateT = 0.78;
             target.squash = 0.28;
+            if (target.kind === "yeti") target.special.puffScale = 1.26;
             fx.spawnStars(target.x, target.y - 28, 4);
             fx.spawnSnowPuff(target.x, target.y - 16, 8, 75);
           } else {
@@ -467,7 +844,6 @@ export class CritterDirector {
         continue;
       }
 
-      // Position builders flanking the snowman spot
       builders.forEach((b, idx) => {
         const desiredX = job.x + (idx === 0 ? -24 : 24);
         const clamped = Math.max(pile.x + 14, Math.min(pile.x + pile.w - 14, desiredX));
@@ -504,7 +880,10 @@ export class CritterDirector {
         const b = this.critters[j];
         if (b.state !== "stroll" || b.pileId !== a.pileId) continue;
         const dx = b.x - a.x;
-        if (Math.abs(dx) < 24 && ((dx > 0 && a.dir === 1 && b.dir === -1) || (dx < 0 && a.dir === -1 && b.dir === 1))) {
+        if (
+          Math.abs(dx) < 24 &&
+          ((dx > 0 && a.dir === 1 && b.dir === -1) || (dx < 0 && a.dir === -1 && b.dir === 1))
+        ) {
           a.state = "greet";
           a.stateT = 1.2;
           b.state = "greet";
@@ -515,8 +894,83 @@ export class CritterDirector {
     }
   }
 
+  /** Gentle personal-space anti-overlap so idle critters never park stacked on top of each other. */
+  private separateIdleCritters(world: World): void {
+    for (let i = 0; i < this.critters.length; i++) {
+      const a = this.critters[i];
+      if (a.state !== "idle" || !a.pileId || a.hover || a.idleMode === "nap") continue;
+      for (let j = i + 1; j < this.critters.length; j++) {
+        const b = this.critters[j];
+        if (b.state !== "idle" || b.pileId !== a.pileId || b.hover || b.idleMode === "nap") continue;
+        const dx = b.x - a.x;
+        if (Math.abs(dx) < 34) {
+          const mover = b.id >= a.id ? b : a;
+          const other = mover === b ? a : b;
+          const pile = world.pileAt(mover.pileId!);
+          if (!pile) continue;
+          let pushDir: 1 | -1 = mover.x >= other.x ? 1 : -1;
+          if (pushDir === 1 && mover.x > pile.x + pile.w - 36) pushDir = -1;
+          else if (pushDir === -1 && mover.x < pile.x + 36) pushDir = 1;
+          mover.state = "stroll";
+          mover.stateT = 0.7 + Math.random() * 0.6;
+          mover.dir = pushDir;
+          mover.vx = pushDir * 34;
+          break;
+        }
+      }
+    }
+  }
+
+  drawForts(ctx: CanvasRenderingContext2D, world: World): void {
+    for (const f of this.forts) {
+      const pile = world.pileAt(f.pileId);
+      if (!pile) continue;
+      const baseY = pile.surfaceY(f.x);
+      ctx.save();
+      ctx.translate(f.x, baseY);
+      ctx.scale(f.dir, 1);
+
+      // Mini curved snow fort wall in front
+      if (f.wallHp > 0) {
+        const h = f.wallHp >= 2 ? 11 : 6.5;
+        ctx.fillStyle = "rgba(244, 250, 255, 0.95)";
+        ctx.strokeStyle = "rgba(170, 204, 236, 0.85)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(2, 1);
+        ctx.quadraticCurveTo(8, -h, 13, 1);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      // Pyramid stack of spare snowballs (up to 6)
+      const slots: [number, number][] = [
+        [-6, -3],
+        [0, -3],
+        [6, -3],
+        [-3, -8],
+        [3, -8],
+        [0, -13],
+      ];
+      const count = Math.min(f.balls, slots.length);
+      ctx.fillStyle = "#ffffff";
+      ctx.strokeStyle = "rgba(165, 200, 235, 0.85)";
+      ctx.lineWidth = 0.8;
+      for (let i = 0; i < count; i++) {
+        const [bx, by] = slots[i];
+        ctx.beginPath();
+        ctx.arc(bx - 3, by, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      ctx.restore();
+    }
+  }
+
   draw(ctx: CanvasRenderingContext2D, world: World, t: number): void {
-    // Draw in-progress snowman builds
+    // 1. In-progress snowman builds
     for (const job of this.buildJobs) {
       const pile = world.pileAt(job.pileId);
       if (!pile) continue;
@@ -548,8 +1002,20 @@ export class CritterDirector {
       }
     }
 
-    // Draw critters
+    // 2. Ladders behind climbing critters
     for (const c of this.critters) {
+      drawLadder(ctx, c);
+    }
+
+    // 3. Critters + parachutes
+    for (const c of this.critters) {
+      drawParachute(ctx, c, t);
+      ctx.save();
+      if (c.spinT > 0) {
+        ctx.translate(c.x, c.y - 16);
+        ctx.rotate((1 - c.spinT / 0.46) * Math.PI * 2 * c.dir);
+        ctx.translate(-c.x, -(c.y - 16));
+      }
       switch (c.kind) {
         case "penguin":
           drawPenguin(ctx, c, t);
@@ -569,18 +1035,96 @@ export class CritterDirector {
         case "reindeer":
           drawReindeer(ctx, c, t);
           break;
+        case "shiba":
+          drawShiba(ctx, c, t);
+          break;
+        case "gingerbread":
+          drawGingerbread(ctx, c, t);
+          break;
+        case "elf":
+          drawElf(ctx, c, t);
+          break;
+        case "cat":
+          drawCat(ctx, c, t);
+          break;
+        case "tuxcat":
+          drawTuxcat(ctx, c, t);
+          break;
+        case "puppy":
+          drawPuppy(ctx, c, t);
+          break;
+        case "seal":
+          drawSeal(ctx, c, t);
+          break;
+        case "yeti":
+          drawYeti(ctx, c, t);
+          break;
       }
+      ctx.restore();
+      drawCritterOverlays(ctx, c, t);
     }
 
-    // Draw flying snowball projectiles
+    // 4. Red-gold snowball cannons
+    for (const cn of this.cannons) {
+      drawCannon(ctx, cn);
+    }
+
+    // 5. Flying snowball projectiles with soft white trail
     for (const p of this.projectiles) {
+      if (p.trail.length >= 2) {
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.45)";
+        ctx.lineWidth = Math.max(1.5, p.r * 0.7);
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.moveTo(p.trail[0].x, p.trail[0].y);
+        for (let i = 1; i < p.trail.length; i++) {
+          ctx.lineTo(p.trail[i].x, p.trail[i].y);
+        }
+        ctx.stroke();
+      }
       ctx.fillStyle = "#ffffff";
-      ctx.strokeStyle = "rgba(170, 205, 238, 0.8)";
-      ctx.lineWidth = 0.8;
+      ctx.strokeStyle = "rgba(165, 200, 238, 0.85)";
+      ctx.lineWidth = 0.9;
       ctx.beginPath();
       ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
     }
   }
+}
+
+function drawCannon(ctx: CanvasRenderingContext2D, cn: ActiveCannon): void {
+  const alpha = cn.age > cn.life - 0.35 ? Math.max(0, (cn.life - cn.age) / 0.35) : 1;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.translate(cn.x - cn.dir * cn.recoil, cn.y);
+  ctx.scale(cn.dir, 1);
+
+  // Barrel (festive red with gold bands)
+  ctx.save();
+  ctx.translate(0, -11);
+  ctx.rotate(-0.32);
+  ctx.fillStyle = "#d92b34";
+  ctx.beginPath();
+  ctx.roundRect(-10, -6, 24, 11, 4);
+  ctx.fill();
+  ctx.fillStyle = "#ffd64a";
+  ctx.fillRect(-5, -6.5, 3, 12);
+  ctx.fillRect(10, -7, 4, 13);
+  ctx.restore();
+
+  // Spoked gold-trimmed wheel
+  ctx.fillStyle = "#6e4220";
+  ctx.strokeStyle = "#ffd64a";
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.arc(-2, -6, 6, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = "#ffd64a";
+  ctx.beginPath();
+  ctx.arc(-2, -6, 2, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
 }

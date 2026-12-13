@@ -8,7 +8,7 @@ use tauri::{Emitter, Manager, PhysicalPosition, PhysicalSize, State, WebviewWind
 use tauri_plugin_autostart::MacosLauncher;
 
 use config::Settings;
-use tray::AppState;
+use tray::{AppState, MonitorInfo};
 
 #[tauri::command]
 fn set_interactive(win: WebviewWindow, on: bool) {
@@ -18,6 +18,12 @@ fn set_interactive(win: WebviewWindow, on: bool) {
 #[tauri::command]
 fn get_settings(state: State<'_, AppState>) -> Settings {
     state.settings.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn get_surfaces(state: State<'_, AppState>) -> platform::Surfaces {
+    let m = *state.monitor.lock().unwrap();
+    platform::surfaces(m.origin_phys, m.size_phys, m.scale)
 }
 
 #[tauri::command]
@@ -36,6 +42,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             set_interactive,
             get_settings,
+            get_surfaces,
             is_debug
         ])
         .setup(|app| {
@@ -43,11 +50,6 @@ pub fn run() {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
             let initial = config::load(app.handle());
-            app.manage(AppState {
-                settings: Mutex::new(initial.clone()),
-            });
-
-            tray::build_tray(app.handle(), &initial)?;
 
             let win = app
                 .get_webview_window("overlay")
@@ -68,9 +70,21 @@ pub fn run() {
                 ((0.0, 0.0), (1440.0, 900.0), 1.0)
             };
 
+            app.manage(AppState {
+                settings: Mutex::new(initial.clone()),
+                monitor: Mutex::new(MonitorInfo {
+                    origin_phys,
+                    size_phys,
+                    scale,
+                }),
+            });
+
+            tray::build_tray(app.handle(), &initial)?;
+
             platform::setup_overlay(&win);
             let _ = win.set_ignore_cursor_events(true);
             let _ = win.show();
+            platform::setup_overlay(&win);
 
             let debug = is_debug();
             if debug {

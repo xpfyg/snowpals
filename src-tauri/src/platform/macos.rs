@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::ffi::{c_void, CStr};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -16,7 +17,10 @@ use core_graphics::event::CGEvent;
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use core_graphics::geometry::{CGPoint, CGRect, CGSize};
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSScreen, NSWindow, NSWindowCollectionBehavior};
+use objc2_app_kit::{
+    NSApplicationActivationPolicy, NSRunningApplication, NSScreen, NSWindow,
+    NSWindowCollectionBehavior,
+};
 use tauri::WebviewWindow;
 
 use super::{CursorPos, Rect, Surfaces};
@@ -174,6 +178,30 @@ fn dict_rect(dict: &CFDictionary<CFString, CFType>, key: &str) -> Option<(f64, f
     Some((x, y, w, h))
 }
 
+fn is_regular_visible_app(pid: i32) -> bool {
+    static PID_CACHE: OnceLock<Mutex<HashMap<i32, (Instant, bool)>>> = OnceLock::new();
+    let lock = PID_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = lock.lock().unwrap();
+    if let Some(&(ts, ok)) = guard.get(&pid) {
+        if ts.elapsed() < Duration::from_secs(2) {
+            return ok;
+        }
+    }
+    let ok = match NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {
+        Some(app) => {
+            !app.isTerminated()
+                && !app.isHidden()
+                && app.activationPolicy() == NSApplicationActivationPolicy::Regular
+        }
+        None => false,
+    };
+    if guard.len() > 128 {
+        guard.retain(|_, (ts, _)| ts.elapsed() < Duration::from_secs(10));
+    }
+    guard.insert(pid, (Instant::now(), ok));
+    ok
+}
+
 pub fn surfaces(origin_phys: (f64, f64), screen_size_phys: (f64, f64), scale: f64) -> Surfaces {
     let s = if scale > 0.0 { scale } else { 1.0 };
     let origin_x = origin_phys.0 / s;
@@ -196,21 +224,43 @@ pub fn surfaces(origin_phys: (f64, f64), screen_size_phys: (f64, f64), scale: f6
                     continue;
                 }
                 let pid = dict_i64(&dict, "kCGWindowOwnerPID").unwrap_or(-1);
-                if pid == my_pid {
+                if pid <= 0 || pid == my_pid {
                     continue;
                 }
                 if dict_bool(&dict, "kCGWindowIsOnscreen") == Some(false) {
                     continue;
                 }
+                if dict_i64(&dict, "kCGWindowStoreType") == Some(0) {
+                    continue;
+                }
+                if dict_i64(&dict, "kCGWindowSharingState") == Some(0) {
+                    continue;
+                }
                 let alpha = dict_f64(&dict, "kCGWindowAlpha").unwrap_or(1.0);
-                if alpha <= 0.1 {
+                if alpha < 0.05 {
                     continue;
                 }
                 let owner = dict_string(&dict, "kCGWindowOwnerName").unwrap_or_default();
                 if matches!(
                     owner.as_str(),
-                    "Dock" | "程序坞" | "Wallpaper" | "Window Server" | "Control Center" | "Notification Center"
+                    "" | "Dock"
+                        | "程序坞"
+                        | "Wallpaper"
+                        | "Window Server"
+                        | "Control Center"
+                        | "ControlCenter"
+                        | "控制中心"
+                        | "Notification Center"
+                        | "NotificationCenter"
+                        | "通知中心"
+                        | "WindowManager"
+                        | "Screenshot"
+                        | "截屏"
+                        | "screencaptureui"
                 ) {
+                    continue;
+                }
+                if !is_regular_visible_app(pid as i32) {
                     continue;
                 }
                 let Some((bx, by, bw, bh)) = dict_rect(&dict, "kCGWindowBounds") else {
@@ -222,6 +272,10 @@ pub fn surfaces(origin_phys: (f64, f64), screen_size_phys: (f64, f64), scale: f6
                 let lx = bx - origin_x;
                 let ly = by - origin_y;
                 if lx + bw <= 0.0 || lx >= screen_w || ly + bh <= 0.0 || ly >= screen_h {
+                    continue;
+                }
+                // Maximized / backdrop windows act as wallpaper: don't put a floating snow line at top or occlude ground
+                if bw >= screen_w * 0.98 && ly <= 60.0 && ly + bh >= screen_h - 6.0 {
                     continue;
                 }
                 let id = dict_i64(&dict, "kCGWindowNumber").unwrap_or(0) as u64;
@@ -236,51 +290,78 @@ pub fn surfaces(origin_phys: (f64, f64), screen_size_phys: (f64, f64), scale: f6
         }
     }
 
-    // Dock detection
+    // Dock detection with anti-jitter during hover magnification
     let (autohide, est_w) = dock_prefs(screen_w);
     let cur = cursor(origin_phys, scale);
     let auto_hidden_offscreen = autohide && cur.map(|c| c.y < screen_h - 96.0).unwrap_or(true);
 
+    static LAST_BAR: OnceLock<Mutex<Option<Rect>>> = OnceLock::new();
+    let last_bar_lock = LAST_BAR.get_or_init(|| Mutex::new(None));
+
     let mut bar = None;
     if !auto_hidden_offscreen {
-        let api = dock_api();
-        if let (Some(get_rect), Some(get_ori)) = (api.get_rect, api.get_ori) {
-            let mut rect = CGRect::new(&CGPoint::new(0.0, 0.0), &CGSize::new(0.0, 0.0));
-            let mut ori: i32 = 0;
-            let mut pin: i32 = 0;
-            unsafe {
-                get_rect(&mut rect);
-                get_ori(&mut ori, &mut pin);
-            }
-            if ori == 2 && rect.size.width > 60.0 && rect.size.height > 16.0 {
-                let inset = 7.0;
-                let bx = rect.origin.x - origin_x + inset;
-                let by = rect.origin.y - origin_y + 4.0;
-                let bw = (rect.size.width - inset * 2.0).max(60.0);
-                let bh = rect.size.height;
-                if by > 20.0 && by < screen_h {
-                    bar = Some(Rect {
-                        id: 1,
-                        x: (bx * 10.0).round() / 10.0,
-                        y: (by * 10.0).round() / 10.0,
-                        w: (bw * 10.0).round() / 10.0,
-                        h: (bh * 10.0).round() / 10.0,
-                    });
+        // Freeze bar rect while cursor hovers over Dock so magnification doesn't jitter snow/trees/critters
+        let frozen = {
+            let prev = last_bar_lock.lock().unwrap();
+            if let (Some(ref p), Some(c)) = (&*prev, cur) {
+                if c.x >= p.x - 36.0
+                    && c.x <= p.x + p.w + 36.0
+                    && c.y >= p.y - 26.0
+                    && c.y <= p.y + p.h + 26.0
+                {
+                    Some(p.clone())
+                } else {
+                    None
                 }
+            } else {
+                None
             }
-        } else if !autohide {
-            // Fallback estimate when CoreDock private symbol is unavailable
-            let est_h = 64.0;
-            let bx = (screen_w - est_w) * 0.5;
-            let by = screen_h - est_h;
-            bar = Some(Rect {
-                id: 1,
-                x: (bx * 10.0).round() / 10.0,
-                y: (by * 10.0).round() / 10.0,
-                w: (est_w * 10.0).round() / 10.0,
-                h: est_h,
-            });
+        };
+
+        if let Some(f) = frozen {
+            bar = Some(f);
+        } else {
+            let api = dock_api();
+            if let (Some(get_rect), Some(get_ori)) = (api.get_rect, api.get_ori) {
+                let mut rect = CGRect::new(&CGPoint::new(0.0, 0.0), &CGSize::new(0.0, 0.0));
+                let mut ori: i32 = 0;
+                let mut pin: i32 = 0;
+                unsafe {
+                    get_rect(&mut rect);
+                    get_ori(&mut ori, &mut pin);
+                }
+                if ori == 2 && rect.size.width > 60.0 && rect.size.height > 16.0 {
+                    let inset = 7.0;
+                    let bx = rect.origin.x - origin_x + inset;
+                    let by = rect.origin.y - origin_y + 4.0;
+                    let bw = (rect.size.width - inset * 2.0).max(60.0);
+                    let bh = rect.size.height;
+                    if by > 20.0 && by < screen_h {
+                        bar = Some(Rect {
+                            id: 1,
+                            x: (bx * 10.0).round() / 10.0,
+                            y: (by * 10.0).round() / 10.0,
+                            w: (bw * 10.0).round() / 10.0,
+                            h: (bh * 10.0).round() / 10.0,
+                        });
+                    }
+                }
+            } else if !autohide {
+                let est_h = 64.0;
+                let bx = (screen_w - est_w) * 0.5;
+                let by = screen_h - est_h;
+                bar = Some(Rect {
+                    id: 1,
+                    x: (bx * 10.0).round() / 10.0,
+                    y: (by * 10.0).round() / 10.0,
+                    w: (est_w * 10.0).round() / 10.0,
+                    h: est_h,
+                });
+            }
+            *last_bar_lock.lock().unwrap() = bar.clone();
         }
+    } else {
+        *last_bar_lock.lock().unwrap() = None;
     }
 
     Surfaces {
@@ -316,7 +397,8 @@ pub fn setup_overlay(win: &WebviewWindow) {
             );
             ns_win.setHasShadow(false);
             if let Some(mtm) = MainThreadMarker::new() {
-                if let Some(screen) = NSScreen::mainScreen(mtm) {
+                let screens = NSScreen::screens(mtm);
+                if let Some(screen) = screens.firstObject() {
                     ns_win.setFrame_display(screen.frame(), true);
                 }
             }

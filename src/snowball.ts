@@ -1,3 +1,4 @@
+import { getSprites } from "./sprites.ts";
 import type { World } from "./world.ts";
 
 export type BallState = "rest" | "fall" | "drag";
@@ -396,109 +397,172 @@ export class SnowballManager {
 }
 
 export function drawSnowball(ctx: CanvasRenderingContext2D, b: Ball): void {
+  const { snowballBody, snowballSpecks } = getSprites();
+  const d = b.r * 2;
   ctx.save();
   ctx.translate(b.x, b.y);
-  const grad = ctx.createRadialGradient(-b.r * 0.3, -b.r * 0.3, b.r * 0.1, 0, 0, b.r);
-  grad.addColorStop(0, "#ffffff");
-  grad.addColorStop(0.75, "#eef6ff");
-  grad.addColorStop(1, "#c8dff5");
-  ctx.fillStyle = grad;
-  ctx.beginPath();
-  ctx.arc(0, 0, b.r, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = "rgba(180, 210, 240, 0.65)";
-  ctx.lineWidth = 1;
-  ctx.stroke();
 
-  // Tiny spin highlight dot
-  const sx = Math.cos(b.spin) * b.r * 0.42;
-  const sy = Math.sin(b.spin) * b.r * 0.42;
-  ctx.fillStyle = "rgba(255, 255, 255, 0.85)";
-  ctx.beginPath();
-  ctx.arc(sx, sy, Math.max(1.2, b.r * 0.14), 0, Math.PI * 2);
-  ctx.fill();
+  // Soft contact shadow when resting on snow
+  if (b.state === "rest") {
+    ctx.fillStyle = "rgba(35, 58, 102, 0.22)";
+    ctx.beginPath();
+    ctx.ellipse(0, b.r - 1.5, b.r * 0.85, Math.max(2, b.r * 0.22), 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Top-left lit 3D snow sphere (does not rotate so lighting stays consistent)
+  ctx.drawImage(snowballBody, -b.r, -b.r, d, d);
+
+  // Rotating snow texture dimples so rolling is clearly visible!
+  ctx.rotate(b.spin);
+  ctx.drawImage(snowballSpecks, -b.r, -b.r, d, d);
   ctx.restore();
 }
 
 export function drawSnowman(ctx: CanvasRenderingContext2D, sm: Snowman): void {
+  const { snowballBody, contactShadow, blushGlow } = getSprites();
   const [r0, r1, r2] = sm.radii;
   const y0 = sm.y - r0 + 2;
-  const y1 = y0 - r0 - r1 + 3;
-  const y2 = y1 - r1 - r2 + 2.5;
+  const y1 = y0 - r0 - r1 + 4.0;
+  const y2 = y1 - r1 - r2 + 3.5;
+  const line = "#2d3754";
 
   ctx.save();
-
-  // Twig arms on middle ball
-  ctx.strokeStyle = "#6e4b30";
-  ctx.lineWidth = 1.8;
+  ctx.lineJoin = "round";
   ctx.lineCap = "round";
+
+  // Soft feathered pre-baked ground shadow
+  ctx.drawImage(contactShadow, sm.x - r0 * 1.1, sm.y - 2.5, r0 * 2.2, 7.5);
+
+  // Curved wooden twig arms with little forks
+  ctx.strokeStyle = "#6e4628";
+  ctx.lineWidth = 2.1;
   ctx.beginPath();
   ctx.moveTo(sm.x - r1 + 1, y1);
-  ctx.lineTo(sm.x - r1 - 10, y1 - 6);
-  ctx.moveTo(sm.x - r1 - 6, y1 - 3.5);
-  ctx.lineTo(sm.x - r1 - 9, y1 - 10);
+  ctx.quadraticCurveTo(sm.x - r1 - 6, y1 - 2, sm.x - r1 - 12, y1 - 8);
+  ctx.moveTo(sm.x - r1 - 7, y1 - 4);
+  ctx.lineTo(sm.x - r1 - 10, y1 - 12);
   ctx.moveTo(sm.x + r1 - 1, y1);
-  ctx.lineTo(sm.x + r1 + 10, y1 - 6);
-  ctx.moveTo(sm.x + r1 + 6, y1 - 3.5);
-  ctx.lineTo(sm.x + r1 + 9, y1 - 10);
+  ctx.quadraticCurveTo(sm.x + r1 + 6, y1 - 2, sm.x + r1 + 12, y1 - 8);
+  ctx.moveTo(sm.x + r1 + 7, y1 - 4);
+  ctx.lineTo(sm.x + r1 + 10, y1 - 12);
   ctx.stroke();
 
-  // Three snowballs
-  const parts: [number, number][] = [
+  // Three plump 3D-shaded snow spheres with soft twilight-indigo storybook contours
+  ctx.strokeStyle = line;
+  ctx.lineWidth = 1.25;
+  for (const [py, pr] of [
     [y0, r0],
     [y1, r1],
     [y2, r2],
-  ];
-  for (const [py, pr] of parts) {
-    const grad = ctx.createRadialGradient(sm.x - pr * 0.3, py - pr * 0.3, pr * 0.1, sm.x, py, pr);
-    grad.addColorStop(0, "#ffffff");
-    grad.addColorStop(0.75, "#edf5ff");
-    grad.addColorStop(1, "#c2daf2");
-    ctx.fillStyle = grad;
+  ]) {
+    ctx.drawImage(snowballBody, sm.x - pr, py - pr, pr * 2, pr * 2);
     ctx.beginPath();
-    ctx.arc(sm.x, py, pr, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = "rgba(170, 200, 232, 0.7)";
-    ctx.lineWidth = 0.9;
+    ctx.arc(sm.x, py, pr - 0.3, 0, Math.PI * 2);
     ctx.stroke();
   }
 
-  // Coal buttons on middle ball
-  ctx.fillStyle = "#2b303a";
+  // Glossy coal buttons on middle ball
+  ctx.fillStyle = "#262d3d";
   ctx.beginPath();
-  ctx.arc(sm.x, y1 - 1.5, 1.4, 0, Math.PI * 2);
-  ctx.arc(sm.x, y1 + 3.2, 1.4, 0, Math.PI * 2);
+  ctx.arc(sm.x + 1, y1 - 2.2, 1.7, 0, Math.PI * 2);
+  ctx.arc(sm.x + 1, y1 + 3.0, 1.7, 0, Math.PI * 2);
   ctx.fill();
 
-  // Red scarf between head and middle
+  // Chunky knitted crimson scarf with gold stripe & storybook outline
   const neckY = y2 + r2 - 1;
-  ctx.fillStyle = "#e34242";
+  ctx.fillStyle = "#e03642";
+  ctx.strokeStyle = line;
+  ctx.lineWidth = 1.2;
   ctx.beginPath();
-  ctx.roundRect(sm.x - r2 * 0.95, neckY - 2, r2 * 1.9, 4.2, 2);
+  ctx.roundRect(sm.x + r2 * 0.35, neckY + 0.5, 4.8, 10.5, 2.0);
   ctx.fill();
-  // Scarf tail
+  ctx.stroke();
+  ctx.fillStyle = "#ffd854";
+  ctx.fillRect(sm.x + r2 * 0.35 + 0.6, neckY + 6.8, 3.6, 1.8);
+
+  ctx.fillStyle = "#e03642";
   ctx.beginPath();
-  ctx.moveTo(sm.x + r2 * 0.45, neckY + 1);
-  ctx.lineTo(sm.x + r2 * 0.95, neckY + 9);
-  ctx.lineTo(sm.x + r2 * 0.35, neckY + 10);
+  ctx.roundRect(sm.x - r2 * 1.08, neckY - 2.2, r2 * 2.16, 4.8, 2.2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Airbrushed rosy watercolor cheeks + double-catchlight coal eyes
+  const eyeY = y2 - r2 * 0.05;
+  ctx.drawImage(blushGlow, sm.x - r2 * 0.92, eyeY + 0.6, 5.4, 3.8);
+  ctx.drawImage(blushGlow, sm.x + r2 * 0.2, eyeY + 0.6, 5.4, 3.8);
+
+  for (const ex of [sm.x - r2 * 0.36, sm.x + r2 * 0.38]) {
+    ctx.fillStyle = "#221d2a";
+    ctx.beginPath();
+    ctx.arc(ex, eyeY, 1.65, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.arc(ex - 0.5, eyeY - 0.5, 0.58, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Cute curved coal smile
+  ctx.strokeStyle = "#262d3d";
+  ctx.lineWidth = 1.15;
+  ctx.beginPath();
+  ctx.arc(sm.x + 0.3, y2 + r2 * 0.25, r2 * 0.28, 0.15 * Math.PI, 0.85 * Math.PI);
+  ctx.stroke();
+
+  // Outlined baby carrot nose
+  ctx.fillStyle = "#ff8528";
+  ctx.strokeStyle = line;
+  ctx.lineWidth = 1.0;
+  ctx.beginPath();
+  ctx.moveTo(sm.x + 0.5, y2 - 0.3);
+  ctx.quadraticCurveTo(sm.x + r2 * 0.9, y2 + 0.4, sm.x + r2 * 1.25, y2 + 1.3);
+  ctx.quadraticCurveTo(sm.x + r2 * 0.85, y2 + 2.4, sm.x + 0.5, y2 + 2.6);
   ctx.closePath();
   ctx.fill();
+  ctx.stroke();
 
-  // Coal eyes
-  ctx.fillStyle = "#1d222b";
-  ctx.beginPath();
-  ctx.arc(sm.x - r2 * 0.34, y2 - r2 * 0.16, 1.3, 0, Math.PI * 2);
-  ctx.arc(sm.x + r2 * 0.34, y2 - r2 * 0.16, 1.3, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Carrot nose
-  ctx.fillStyle = "#ff8524";
-  ctx.beginPath();
-  ctx.moveTo(sm.x, y2);
-  ctx.lineTo(sm.x + r2 * 1.05, y2 + 1.5);
-  ctx.lineTo(sm.x, y2 + 2.6);
-  ctx.closePath();
-  ctx.fill();
+  // Cozy festive red knit beanie or tilted top hat with holly!
+  ctx.save();
+  ctx.translate(sm.x, y2 - r2 + 1.2);
+  ctx.rotate(-0.1);
+  ctx.strokeStyle = line;
+  ctx.lineWidth = 1.2;
+  if (sm.id % 2 === 0) {
+    ctx.fillStyle = "#e03642";
+    ctx.beginPath();
+    ctx.arc(0, 0, r2 * 0.9, Math.PI, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = "#fffdf9";
+    ctx.beginPath();
+    ctx.roundRect(-r2 * 0.98, -1.6, r2 * 1.96, 3.2, 1.5);
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, -r2 * 0.95 - 1.5, 2.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  } else {
+    ctx.fillStyle = "#2a3142";
+    ctx.beginPath();
+    ctx.roundRect(-r2 * 1.1, -1.8, r2 * 2.2, 2.8, 1.4);
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.roundRect(-r2 * 0.72, -r2 * 1.35, r2 * 1.44, r2 * 1.25, 2.0);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = "#e03642";
+    ctx.fillRect(-r2 * 0.68, -3.6, r2 * 1.36, 2.2);
+    ctx.fillStyle = "#229152";
+    ctx.beginPath();
+    ctx.ellipse(r2 * 0.5, -3.0, 2.8, 1.4, -0.4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+  ctx.restore();
 
   ctx.restore();
 }
