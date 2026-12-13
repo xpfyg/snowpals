@@ -87,7 +87,7 @@ pub fn build_tray(app: &AppHandle, initial: &Settings) -> tauri::Result<()> {
     let sep1 = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let sep3 = PredefinedMenuItem::separator(app)?;
-    let title_item = MenuItem::with_id(app, "title", "❄︎ SnowPals v0.2.1", false, None::<&str>)?;
+    let title_item = MenuItem::with_id(app, "title", "❄︎ SnowPals v0.2.2", false, None::<&str>)?;
 
     let menu = Menu::with_items(
         app,
@@ -197,10 +197,25 @@ pub fn build_tray(app: &AppHandle, initial: &Settings) -> tauri::Result<()> {
                         s.autostart = !s.autostart;
                         s.autostart
                     };
+                    #[cfg(target_os = "macos")]
+                    if next {
+                        let running_from_dmg = std::env::current_exe()
+                            .ok()
+                            .and_then(|p| p.to_str().map(|s| s.starts_with("/Volumes/")))
+                            .unwrap_or(false);
+                        if running_from_dmg {
+                            let state = app.state::<AppState>();
+                            state.settings.lock().unwrap().autostart = false;
+                            let _ = autostart_clone.set_checked(false);
+                            let _ = autostart_clone.set_text("开机自启 (请先拖入应用程序)");
+                            return;
+                        }
+                    }
                     let mgr = app.autolaunch();
                     let res = if next { mgr.enable() } else { mgr.disable() };
                     let actual = if res.is_ok() { next } else { !next };
                     let _ = autostart_clone.set_checked(actual);
+                    let _ = autostart_clone.set_text("开机自启");
                     let updated = {
                         let state = app.state::<AppState>();
                         let mut s = state.settings.lock().unwrap();

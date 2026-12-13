@@ -11,7 +11,7 @@ use core_foundation::number::CFNumber;
 use core_foundation::string::CFString;
 use core_graphics::display::{
     kCGNullWindowID, kCGWindowListExcludeDesktopElements, kCGWindowListOptionOnScreenOnly,
-    CGWindowListCopyWindowInfo,
+    CGDisplay, CGWindowListCopyWindowInfo,
 };
 use core_graphics::event::CGEvent;
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
@@ -211,6 +211,8 @@ pub fn surfaces(origin_phys: (f64, f64), screen_size_phys: (f64, f64), scale: f6
     let my_pid = std::process::id() as i64;
 
     let mut windows = Vec::new();
+    let mut menu_bar_visible = false;
+    let mut fullscreen_candidates: Vec<(f64, f64, f64, f64, String)> = Vec::new();
 
     unsafe {
         let opts = kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements;
@@ -220,6 +222,24 @@ pub fn surfaces(origin_phys: (f64, f64), screen_size_phys: (f64, f64), scale: f6
                 CFArray::wrap_under_create_rule(arr_ref as *const _);
             for dict in arr.iter() {
                 let layer = dict_i64(&dict, "kCGWindowLayer").unwrap_or(-1);
+                let onscreen = dict_bool(&dict, "kCGWindowIsOnscreen").unwrap_or(true);
+                let alpha = dict_f64(&dict, "kCGWindowAlpha").unwrap_or(1.0);
+
+                // Detect primary-screen menu bar visibility (layer 24 owned by Window Server)
+                if layer == 24 && onscreen && alpha >= 0.5 {
+                    let owner = dict_string(&dict, "kCGWindowOwnerName").unwrap_or_default();
+                    if owner == "Window Server" {
+                        if let Some((bx, by, bw, _bh)) = dict_rect(&dict, "kCGWindowBounds") {
+                            let lx = bx - origin_x;
+                            let ly = by - origin_y;
+                            if lx < screen_w && lx + bw > 0.0 && ly <= 4.0 {
+                                menu_bar_visible = true;
+                            }
+                        }
+                    }
+                    continue;
+                }
+
                 if layer != 0 {
                     continue;
                 }
@@ -227,7 +247,7 @@ pub fn surfaces(origin_phys: (f64, f64), screen_size_phys: (f64, f64), scale: f6
                 if pid <= 0 || pid == my_pid {
                     continue;
                 }
-                if dict_bool(&dict, "kCGWindowIsOnscreen") == Some(false) {
+                if !onscreen {
                     continue;
                 }
                 if dict_i64(&dict, "kCGWindowStoreType") == Some(0) {
@@ -236,7 +256,6 @@ pub fn surfaces(origin_phys: (f64, f64), screen_size_phys: (f64, f64), scale: f6
                 if dict_i64(&dict, "kCGWindowSharingState") == Some(0) {
                     continue;
                 }
-                let alpha = dict_f64(&dict, "kCGWindowAlpha").unwrap_or(1.0);
                 if alpha < 0.05 {
                     continue;
                 }
@@ -274,8 +293,18 @@ pub fn surfaces(origin_phys: (f64, f64), screen_size_phys: (f64, f64), scale: f6
                 if lx + bw <= 0.0 || lx >= screen_w || ly + bh <= 0.0 || ly >= screen_h {
                     continue;
                 }
-                // Maximized / backdrop windows act as wallpaper: don't put a floating snow line at top or occlude ground
-                if bw >= screen_w * 0.98 && ly <= 60.0 && ly + bh >= screen_h - 6.0 {
+
+                let notch_safe_top = (screen_h * 0.055).max(56.0);
+                if lx <= 2.0
+                    && lx + bw >= screen_w - 2.0
+                    && ly <= notch_safe_top
+                    && ly + bh >= screen_h - 2.0
+                {
+                    fullscreen_candidates.push((lx, ly, bw, bh, owner.clone()));
+                }
+
+                // Maximized / workspace-filling windows act as backdrop: don't put a snow strip under the menu bar
+                if bw >= screen_w * 0.96 && ly <= 56.0 && ly + bh >= screen_h - 96.0 {
                     continue;
                 }
                 let id = dict_i64(&dict, "kCGWindowNumber").unwrap_or(0) as u64;
@@ -289,6 +318,14 @@ pub fn surfaces(origin_phys: (f64, f64), screen_size_phys: (f64, f64), scale: f6
             }
         }
     }
+
+    let fullscreen = fullscreen_candidates.iter().any(|&(_lx, ly, _bw, _bh, ref owner)| {
+        let is_finder = matches!(owner.as_str(), "Finder" | "访达");
+        if is_finder && menu_bar_visible {
+            return false;
+        }
+        !menu_bar_visible || ly <= 2.0
+    });
 
     // Dock detection with anti-jitter during hover magnification
     let (autohide, est_w) = dock_prefs(screen_w);
@@ -304,7 +341,9 @@ pub fn surfaces(origin_phys: (f64, f64), screen_size_phys: (f64, f64), scale: f6
         let frozen = {
             let prev = last_bar_lock.lock().unwrap();
             if let (Some(ref p), Some(c)) = (&*prev, cur) {
-                if c.x >= p.x - 36.0
+                let on_primary = p.x + p.w > 24.0 && p.x < screen_w - 24.0 && p.y < screen_h;
+                if on_primary
+                    && c.x >= p.x - 36.0
                     && c.x <= p.x + p.w + 36.0
                     && c.y >= p.y - 26.0
                     && c.y <= p.y + p.h + 26.0
@@ -336,27 +375,13 @@ pub fn surfaces(origin_phys: (f64, f64), screen_size_phys: (f64, f64), scale: f6
                     let by = rect.origin.y - origin_y + 4.0;
                     let bw = (rect.size.width - inset * 2.0).max(60.0);
                     let bh = rect.size.height;
-                    if by > 20.0 && by < screen_h {
-                        bar = Some(Rect {
-                            id: 1,
-                            x: (bx * 10.0).round() / 10.0,
-                            y: (by * 10.0).round() / 10.0,
-                            w: (bw * 10.0).round() / 10.0,
-                            h: (bh * 10.0).round() / 10.0,
-                        });
-                    }
+                    bar = clamp_dock_rect(bx, by, bw, bh, screen_w, screen_h);
                 }
             } else if !autohide {
                 let est_h = 64.0;
                 let bx = (screen_w - est_w) * 0.5;
                 let by = screen_h - est_h;
-                bar = Some(Rect {
-                    id: 1,
-                    x: (bx * 10.0).round() / 10.0,
-                    y: (by * 10.0).round() / 10.0,
-                    w: (est_w * 10.0).round() / 10.0,
-                    h: est_h,
-                });
+                bar = clamp_dock_rect(bx, by, est_w, est_h, screen_w, screen_h);
             }
             *last_bar_lock.lock().unwrap() = bar.clone();
         }
@@ -367,8 +392,35 @@ pub fn surfaces(origin_phys: (f64, f64), screen_size_phys: (f64, f64), scale: f6
     Surfaces {
         windows,
         bar,
-        fullscreen: false,
+        fullscreen,
     }
+}
+
+/// Clamp a bottom Dock rect to the primary monitor, returning None if Dock hopped to a side monitor.
+fn clamp_dock_rect(
+    bx: f64,
+    by: f64,
+    bw: f64,
+    bh: f64,
+    screen_w: f64,
+    screen_h: f64,
+) -> Option<Rect> {
+    if by <= 20.0 || by >= screen_h {
+        return None;
+    }
+    let clamped_x = bx.max(0.0);
+    let clamped_right = (bx + bw).min(screen_w);
+    let clamped_w = clamped_right - clamped_x;
+    if clamped_w < 60.0 {
+        return None;
+    }
+    Some(Rect {
+        id: 1,
+        x: (clamped_x * 10.0).round() / 10.0,
+        y: (by * 10.0).round() / 10.0,
+        w: (clamped_w * 10.0).round() / 10.0,
+        h: (bh * 10.0).round() / 10.0,
+    })
 }
 
 pub fn cursor(origin_phys: (f64, f64), scale: f64) -> Option<CursorPos> {
@@ -407,3 +459,24 @@ pub fn setup_overlay(win: &WebviewWindow) {
 }
 
 pub fn maintain_topmost(_win: &WebviewWindow) {}
+
+pub fn is_display_asleep() -> bool {
+    CGDisplay::main().is_asleep()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clamp_dock_rect_ignores_side_monitor_dock() {
+        // Dock moved to a left external display
+        assert_eq!(clamp_dock_rect(-1600.0, 920.0, 900.0, 65.0, 1512.0, 982.0), None);
+        // Dock moved to a right external display
+        assert_eq!(clamp_dock_rect(1700.0, 920.0, 900.0, 65.0, 1512.0, 982.0), None);
+        // Dock on primary display
+        let bar = clamp_dock_rect(245.0, 921.0, 1022.0, 65.0, 1512.0, 982.0).unwrap();
+        assert_eq!(bar.x, 245.0);
+        assert_eq!(bar.w, 1022.0);
+    }
+}

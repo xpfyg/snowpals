@@ -196,3 +196,7 @@ pub fn cursor(origin_phys: (f64, f64), scale: f64) -> Option<CursorPos> {
 pub fn setup_overlay(_win: &WebviewWindow) {}
 
 pub fn maintain_topmost(_win: &WebviewWindow) {}
+
+pub fn is_display_asleep() -> bool {
+    false
+}

@@ -62,17 +62,17 @@ pub fn cursor_to_logical(
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub use macos::{cursor, maintain_topmost, setup_overlay, surfaces};
+pub use macos::{cursor, is_display_asleep, maintain_topmost, setup_overlay, surfaces};
 
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::{cursor, maintain_topmost, setup_overlay, surfaces};
+pub use windows::{cursor, is_display_asleep, maintain_topmost, setup_overlay, surfaces};
 
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-pub use linux::{cursor, maintain_topmost, setup_overlay, surfaces};
+pub use linux::{cursor, is_display_asleep, maintain_topmost, setup_overlay, surfaces};
 
 #[cfg(test)]
 mod tests {

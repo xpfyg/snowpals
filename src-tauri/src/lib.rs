@@ -82,6 +82,7 @@ pub fn run() {
             tray::build_tray(app.handle(), &initial)?;
 
             platform::setup_overlay(&win);
+            let _ = win.set_focusable(false);
             let _ = win.set_ignore_cursor_events(true);
             let _ = win.show();
             platform::setup_overlay(&win);
@@ -108,15 +109,30 @@ pub fn run() {
                 let mut last_topmost = Instant::now();
                 let mut first_emit = true;
                 loop {
+                    if platform::is_display_asleep() {
+                        let asleep = platform::Surfaces {
+                            windows: Vec::new(),
+                            bar: None,
+                            fullscreen: true,
+                        };
+                        if last.as_ref() != Some(&asleep) {
+                            let _ = app_surfaces.emit("surfaces", &asleep);
+                            last = Some(asleep);
+                            last_emit = Instant::now();
+                        }
+                        std::thread::sleep(Duration::from_millis(1500));
+                        continue;
+                    }
                     let m = *app_surfaces.state::<AppState>().monitor.lock().unwrap();
                     let s = platform::surfaces(m.origin_phys, m.size_phys, m.scale);
                     let changed = last.as_ref() != Some(&s);
                     if changed || last_emit.elapsed() >= Duration::from_secs(2) {
                         if debug && changed {
                             eprintln!(
-                                "[snowpals-debug] surfaces changed: bar={:?} windows_count={}",
+                                "[snowpals-debug] surfaces changed: bar={:?} windows_count={} fullscreen={}",
                                 s.bar,
-                                s.windows.len()
+                                s.windows.len(),
+                                s.fullscreen
                             );
                             if first_emit {
                                 for (i, w) in s.windows.iter().take(5).enumerate() {
@@ -168,6 +184,10 @@ pub fn run() {
             std::thread::spawn(move || {
                 let mut last: Option<platform::CursorPos> = None;
                 loop {
+                    if platform::is_display_asleep() {
+                        std::thread::sleep(Duration::from_millis(1000));
+                        continue;
+                    }
                     let m = *app_cursor.state::<AppState>().monitor.lock().unwrap();
                     if let Some(pos) = platform::cursor(m.origin_phys, m.scale) {
                         if last != Some(pos) {

@@ -309,3 +309,7 @@ pub fn maintain_topmost(win: &WebviewWindow) {
         }
     }
 }
+
+pub fn is_display_asleep() -> bool {
+    false
+}
