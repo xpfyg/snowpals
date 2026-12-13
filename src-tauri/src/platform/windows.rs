@@ -1,14 +1,18 @@
+use core::ffi::c_void;
 use std::mem::size_of;
 use tauri::WebviewWindow;
 use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
 use windows_sys::Win32::Graphics::Dwm::{
-    DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
+    DwmGetWindowAttribute, DwmSetWindowAttribute, DWMNCRP_DISABLED, DWMWA_BORDER_COLOR,
+    DWMWA_CLOAKED, DWMWA_COLOR_NONE, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_NCRENDERING_POLICY,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowW, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW,
-    GetWindowRect, GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-    SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    EnumWindows, FindWindowW, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindow,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic,
+    IsWindowVisible, IsZoomed, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE, GW_OWNER,
+    HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WS_CAPTION, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 
 use super::{cursor_to_logical, to_logical, CursorPos, Rect, Surfaces};
@@ -25,8 +29,38 @@ fn window_class_name(hwnd: HWND) -> String {
 fn is_shell_class(cls: &str) -> bool {
     matches!(
         cls,
-        "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+        "Progman"
+            | "WorkerW"
+            | "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "#32768"
+            | "Windows.UI.Core.CoreWindow"
+            | "XamlExplorerHostIslandWindow"
+            | "TopLevelWindowForOverflowXamlIsland"
+            | "ForegroundStaging"
+            | "MultitaskingViewFrame"
     )
+}
+
+unsafe fn visible_window_rect(hwnd: HWND) -> Option<RECT> {
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    let ok = DwmGetWindowAttribute(
+        hwnd,
+        DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+        &mut rc as *mut _ as *mut c_void,
+        size_of::<RECT>() as u32,
+    ) == 0
+        || GetWindowRect(hwnd, &mut rc) != 0;
+    if ok {
+        Some(rc)
+    } else {
+        None
+    }
 }
 
 struct EnumCtx {
@@ -40,7 +74,7 @@ struct EnumCtx {
 unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
     let ctx = &mut *(lparam as *mut EnumCtx);
 
-    if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+    if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 || IsZoomed(hwnd) != 0 {
         return 1;
     }
 
@@ -58,15 +92,28 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         return 1;
     }
 
+    // Skip menus, context popups, owned floating layers, and non-activating overlays without a caption
+    let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+    let has_caption = (style & WS_CAPTION) == WS_CAPTION;
+    let owned = !GetWindow(hwnd, GW_OWNER).is_null();
+    if !has_caption && (owned || (ex & WS_EX_TOPMOST) != 0 || (ex & WS_EX_NOACTIVATE) != 0) {
+        return 1;
+    }
+
     let mut cloaked: i32 = 0;
     if DwmGetWindowAttribute(
         hwnd,
         DWMWA_CLOAKED as u32,
-        &mut cloaked as *mut _ as *mut _,
+        &mut cloaked as *mut _ as *mut c_void,
         size_of::<i32>() as u32,
     ) == 0
         && cloaked != 0
     {
+        return 1;
+    }
+
+    // Real desktop app windows always have a non-empty title; untitled layers are IME/shadow/helper windows
+    if GetWindowTextLengthW(hwnd) == 0 {
         return 1;
     }
 
@@ -75,32 +122,14 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         return 1;
     }
 
-    let mut rc = RECT {
-        left: 0,
-        top: 0,
-        right: 0,
-        bottom: 0,
-    };
-    let ok = DwmGetWindowAttribute(
-        hwnd,
-        DWMWA_EXTENDED_FRAME_BOUNDS as u32,
-        &mut rc as *mut _ as *mut _,
-        size_of::<RECT>() as u32,
-    ) == 0
-        || GetWindowRect(hwnd, &mut rc) != 0;
-    if !ok {
+    let Some(rc) = visible_window_rect(hwnd) else {
         return 1;
-    }
+    };
 
     let pw = (rc.right - rc.left) as f64;
     let ph = (rc.bottom - rc.top) as f64;
     let s = if ctx.scale > 0.0 { ctx.scale } else { 1.0 };
     if pw / s <= 80.0 || ph / s <= 40.0 {
-        return 1;
-    }
-
-    let title_len = GetWindowTextLengthW(hwnd);
-    if title_len == 0 && (pw / s < 300.0 || ph / s < 200.0) {
         return 1;
     }
 
@@ -113,6 +142,11 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         || (rc.bottom as f64) <= oy
         || (rc.top as f64) >= oy + sh
     {
+        return 1;
+    }
+
+    // Skip custom-frameless maximized backdrop windows that span the full work area top-to-bottom
+    if pw >= sw * 0.98 && (rc.top as f64) <= oy + 8.0 && (rc.bottom as f64) >= oy + sh - 64.0 * s {
         return 1;
     }
 
@@ -143,9 +177,10 @@ pub fn surfaces(origin_phys: (f64, f64), screen_size_phys: (f64, f64), scale: f6
         EnumWindows(Some(enum_proc), &mut ctx as *mut EnumCtx as LPARAM);
     }
 
-    // Taskbar (Shell_TrayWnd)
+    // Taskbar (Shell_TrayWnd): ignore when retracted by auto-hide (rc.top >= screen_bottom - 6)
     let mut bar = None;
     let tray_class: Vec<u16> = "Shell_TrayWnd\0".encode_utf16().collect();
+    let screen_bottom = origin_phys.1 + screen_size_phys.1;
     unsafe {
         let tb = FindWindowW(tray_class.as_ptr(), std::ptr::null());
         if !tb.is_null() && IsWindowVisible(tb) != 0 {
@@ -158,11 +193,15 @@ pub fn surfaces(origin_phys: (f64, f64), screen_size_phys: (f64, f64), scale: f6
             if GetWindowRect(tb, &mut rc) != 0 {
                 let pw = (rc.right - rc.left) as f64;
                 let ph = (rc.bottom - rc.top) as f64;
-                if pw > ph && (rc.top as f64) > origin_phys.1 + screen_size_phys.1 * 0.6 {
+                let top = rc.top as f64;
+                if pw > ph
+                    && top > origin_phys.1 + screen_size_phys.1 * 0.6
+                    && top < screen_bottom - 6.0
+                {
                     bar = Some(to_logical(
                         1,
                         rc.left as f64,
-                        rc.top as f64,
+                        top,
                         pw,
                         ph,
                         origin_phys,
@@ -173,7 +212,7 @@ pub fn surfaces(origin_phys: (f64, f64), screen_size_phys: (f64, f64), scale: f6
         }
     }
 
-    // Fullscreen foreground app check
+    // Fullscreen game/video check (exclude normal maximized desktop windows with WS_CAPTION!)
     let mut fullscreen = false;
     unsafe {
         let fg = GetForegroundWindow();
@@ -182,23 +221,21 @@ pub fn surfaces(origin_phys: (f64, f64), screen_size_phys: (f64, f64), scale: f6
             GetWindowThreadProcessId(fg, &mut fg_pid);
             let cls = window_class_name(fg);
             if fg_pid != my_pid && !is_shell_class(&cls) {
-                let mut rc = RECT {
-                    left: 0,
-                    top: 0,
-                    right: 0,
-                    bottom: 0,
-                };
-                if GetWindowRect(fg, &mut rc) != 0 {
-                    let ox = origin_phys.0;
-                    let oy = origin_phys.1;
-                    let sw = screen_size_phys.0;
-                    let sh = screen_size_phys.1;
-                    if (rc.left as f64) <= ox + 2.0
-                        && (rc.top as f64) <= oy + 2.0
-                        && (rc.right as f64) >= ox + sw - 2.0
-                        && (rc.bottom as f64) >= oy + sh - 2.0
-                    {
-                        fullscreen = true;
+                let style = GetWindowLongPtrW(fg, GWL_STYLE) as u32;
+                let zoomed_with_caption = IsZoomed(fg) != 0 && (style & WS_CAPTION) == WS_CAPTION;
+                if !zoomed_with_caption {
+                    if let Some(rc) = visible_window_rect(fg) {
+                        let ox = origin_phys.0;
+                        let oy = origin_phys.1;
+                        let sw = screen_size_phys.0;
+                        let sh = screen_size_phys.1;
+                        if (rc.left as f64) <= ox + 1.0
+                            && (rc.top as f64) <= oy + 1.0
+                            && (rc.right as f64) >= ox + sw - 1.0
+                            && (rc.bottom as f64) >= oy + sh - 1.0
+                        {
+                            fullscreen = true;
+                        }
                     }
                 }
             }
@@ -228,6 +265,29 @@ pub fn setup_overlay(win: &WebviewWindow) {
             let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
             let next = ex | (WS_EX_TOOLWINDOW as isize) | (WS_EX_NOACTIVATE as isize);
             SetWindowLongPtrW(h, GWL_EXSTYLE, next);
+
+            // Suppress Windows 11 1px grey DWM border & rounded-corner clipping on transparent overlay
+            let corner_pref: i32 = DWMWCP_DONOTROUND;
+            let _ = DwmSetWindowAttribute(
+                h,
+                DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                &corner_pref as *const i32 as *const c_void,
+                size_of::<i32>() as u32,
+            );
+            let border_none: u32 = DWMWA_COLOR_NONE;
+            let _ = DwmSetWindowAttribute(
+                h,
+                DWMWA_BORDER_COLOR as u32,
+                &border_none as *const u32 as *const c_void,
+                size_of::<u32>() as u32,
+            );
+            let ncrp: i32 = DWMNCRP_DISABLED;
+            let _ = DwmSetWindowAttribute(
+                h,
+                DWMWA_NCRENDERING_POLICY as u32,
+                &ncrp as *const i32 as *const c_void,
+                size_of::<i32>() as u32,
+            );
         }
         maintain_topmost(win);
     }

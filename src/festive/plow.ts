@@ -96,20 +96,26 @@ export class SnowplowManager {
     this.styleCursor++;
 
     for (const pile of world.getAllPiles()) {
+      // Skip completely occluded piles (e.g. ground behind a full-width Windows taskbar)
+      if (!pile.occ.some((o) => o === 0)) continue;
+
       const hasSnow = pile.totalSnow() > pile.count * 0.6;
       const alwaysRun = force && (pile.kind === "ground" || pile.kind === "bar");
       if (!hasSnow && !alwaysRun) continue;
 
+      const fullSpan =
+        pile.kind === "ground" || (pile.x <= 4 && pile.x + pile.w >= world.screenW - 4);
       const scale = pile.kind === "ground" ? 1.0 : pile.kind === "bar" ? 0.78 : 0.65;
-      const startX =
-        pile.kind === "ground" ? pile.x + pile.w + 68 * scale : pile.x + Math.max(24, pile.w - 18 * scale);
-      const endX = pile.kind === "ground" ? pile.x - 78 * scale : pile.x + 6 * scale;
+      const startX = fullSpan
+        ? pile.x + pile.w + 68 * scale
+        : pile.x + Math.max(24, pile.w - 18 * scale);
+      const endX = fullSpan ? pile.x - 78 * scale : pile.x + 6 * scale;
       const dist = Math.abs(startX - endX);
       const dur = Math.max(2.0, Math.min(7.5, (dist / Math.max(1, world.screenW)) * 7.5));
       const speed = (endX - startX) / dur;
       const frontOffset = 38 * scale;
 
-      const prevFrontX = pile.kind === "ground" ? startX - frontOffset : pile.x + pile.w;
+      const prevFrontX = fullSpan ? startX - frontOffset : pile.x + pile.w;
 
       this.plows.push({
         pileId: pile.id,
@@ -128,7 +134,7 @@ export class SnowplowManager {
         rot: 0,
       });
 
-      if (pile.kind !== "ground") {
+      if (!fullSpan) {
         fx.spawnSnowPuff(startX, pile.y - 10, 6, 70);
       }
     }
@@ -233,10 +239,12 @@ export class SnowplowManager {
 
       // Reached left edge!
       if (p.x <= p.endX) {
-        if (pile.kind === "ground") {
+        const fullSpan =
+          pile.kind === "ground" || (pile.x <= 4 && pile.x + pile.w >= world.screenW - 4);
+        if (fullSpan) {
           this.plows.splice(i, 1);
         } else {
-          // Waterfall snow cascade + tumble off Dock / window cliff edge!
+          // Waterfall snow cascade + tumble off narrow Dock / window cliff edge!
           fx.spawnSnowPuff(pile.x - 4, pile.y - 4, 14, 130);
           p.tumbling = true;
           p.tumbleT = 0;

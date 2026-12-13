@@ -87,7 +87,7 @@ pub fn build_tray(app: &AppHandle, initial: &Settings) -> tauri::Result<()> {
     let sep1 = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let sep3 = PredefinedMenuItem::separator(app)?;
-    let title_item = MenuItem::with_id(app, "title", "❄︎ SnowPals v0.2", false, None::<&str>)?;
+    let title_item = MenuItem::with_id(app, "title", "❄︎ SnowPals v0.2.1", false, None::<&str>)?;
 
     let menu = Menu::with_items(
         app,
@@ -119,6 +119,7 @@ pub fn build_tray(app: &AppHandle, initial: &Settings) -> tauri::Result<()> {
 
     let mut builder = TrayIconBuilder::with_id("main-tray")
         .menu(&menu)
+        .show_menu_on_left_click(true)
         .tooltip("SnowPals")
         .on_menu_event(move |app, event| {
             let id = event.id().as_ref();

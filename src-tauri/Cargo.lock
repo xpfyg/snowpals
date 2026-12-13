@@ -2985,7 +2985,7 @@ dependencies = [
 
 [[package]]
 name = "snowpals"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "core-foundation",
  "core-graphics 0.24.0",

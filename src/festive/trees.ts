@@ -72,9 +72,10 @@ export class ChristmasTreeManager {
 
     if (this.trees.length === 0) {
       if (bar && bar.w > 120) {
+        const [leftFrac, rightFrac] = barAnchorFracs(bar.w, world.screenW);
         for (const [frac, phase] of [
-          [0.035, 0],
-          [0.965, 1.7],
+          [leftFrac, 0],
+          [rightFrac, 1.7],
         ]) {
           const x = bar.x + Math.max(22, Math.min(bar.w - 22, bar.w * frac));
           const y = bar.y + 1;
@@ -111,8 +112,9 @@ export class ChristmasTreeManager {
         }
       } else if (tr.pileId === "ground") {
         // If bar has appeared and this tree was spawned at fallback ground margin, move it onto bar!
-        if (bar && bar.w > 120 && (tr.anchorFrac < 0.08 || tr.anchorFrac > 0.92)) {
-          const frac = tr.anchorFrac < 0.5 ? 0.035 : 0.965;
+        if (bar && bar.w > 120 && (tr.anchorFrac < 0.1 || tr.anchorFrac > 0.9)) {
+          const [leftFrac, rightFrac] = barAnchorFracs(bar.w, world.screenW);
+          const frac = tr.anchorFrac < 0.5 ? leftFrac : rightFrac;
           tr.pileId = "bar";
           tr.anchorFrac = frac;
           tr.baseScale = 0.85;
@@ -357,6 +359,11 @@ export class ChristmasTreeManager {
       drawChristmasTree(ctx, tr, t);
     }
   }
+}
+
+function barAnchorFracs(barW: number, screenW: number): [number, number] {
+  // On full-width Windows/Linux taskbars, inset trees clear of Start button & System Tray/Clock
+  return barW >= screenW * 0.92 ? [0.085, 0.915] : [0.035, 0.965];
 }
 
 function drawChristmasTree(ctx: CanvasRenderingContext2D, tr: ChristmasTree, t: number): void {

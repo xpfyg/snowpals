@@ -100,4 +100,25 @@ describe("Festive modules", () => {
     assert.equal(jumped, true);
     assert.ok(bar.totalSnow() < 5);
   });
+
+  it("insets trees away from Start/Tray corners and dispatches 1 plow on full-width Windows taskbar", () => {
+    const world = new World(1200, 800);
+    world.applySurfaces(
+      { windows: [], bar: { id: 1, x: 0, y: 752, w: 1200, h: 48 }, fullscreen: false },
+      1200,
+      800,
+    );
+    const trees = new ChristmasTreeManager();
+    trees.syncSurfaces(world);
+    assert.equal(trees.trees.length, 2);
+    assert.ok(trees.trees[0].x > 80);
+    assert.ok(trees.trees[1].x < 1120);
+
+    const fx = new FxPool();
+    const plows = new SnowplowManager();
+    plows.dispatch(world, fx, true);
+    // Ground is fully occluded behind the full-width taskbar -> only 1 plow on bar!
+    assert.equal(plows.plows.length, 1);
+    assert.equal(plows.plows[0].pileId, "bar");
+  });
 });

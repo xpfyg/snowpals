@@ -72,9 +72,49 @@ export class InputController {
     this.cb = cb;
 
     canvas.addEventListener("pointerdown", (e) => this.onPointerDown(e, canvas));
-    canvas.addEventListener("pointermove", (e) => this.onPointerMove(e));
+    canvas.addEventListener("pointermove", (e) => this.onPointerMove(e, canvas));
     canvas.addEventListener("pointerup", (e) => this.onPointerUp(e, canvas));
     canvas.addEventListener("pointercancel", (e) => this.onPointerUp(e, canvas));
+    window.addEventListener("pointermove", (e) => {
+      if (this.drag && (e.buttons & 1) === 0) {
+        this.cancelDrag(canvas);
+      }
+    });
+    window.addEventListener("blur", () => this.cancelDrag(canvas));
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) this.cancelDrag(canvas);
+    });
+  }
+
+  /** Safety net: cleanly abort any stuck drag (e.g. Alt+Tab / UAC on Windows) and restore click-through. */
+  private cancelDrag(canvas: HTMLCanvasElement, pointerId?: number): void {
+    if (!this.drag) return;
+    if (pointerId !== undefined) {
+      try {
+        canvas.releasePointerCapture(pointerId);
+      } catch {
+        // ignore
+      }
+    }
+    if (this.drag.kind === "critter") {
+      this.drag.critter.state = "falling";
+      this.drag.critter.vx = 0;
+      this.drag.critter.vy = 0;
+    } else if (this.drag.kind === "ball") {
+      this.drag.ball.state = "fall";
+      this.drag.ball.dropStartY = this.drag.ball.y;
+      this.drag.ball.vx = 0;
+      this.drag.ball.vy = 0;
+    } else {
+      this.drag.tree.state = "fall";
+      this.drag.tree.pileId = null;
+      this.drag.tree.vx = 0;
+      this.drag.tree.vy = 0;
+    }
+    this.drag = null;
+    this.downPos = null;
+    this.trail.length = 0;
+    this.syncInteractive();
   }
 
   isBusy(): boolean {
@@ -211,11 +251,15 @@ export class InputController {
     }
   }
 
-  private onPointerMove(e: PointerEvent): void {
+  private onPointerMove(e: PointerEvent, canvas: HTMLCanvasElement): void {
     const x = e.clientX;
     const y = e.clientY;
     this.cursor = { x, y };
     if (!this.drag) return;
+    if ((e.buttons & 1) === 0) {
+      this.cancelDrag(canvas, e.pointerId);
+      return;
+    }
 
     const now = performance.now();
     if (this.downPos) {

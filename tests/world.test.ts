@@ -67,4 +67,28 @@ describe("World", () => {
     assert.equal(back.isOccludedAt(200), true);
     assert.equal(back.isOccludedAt(450), false);
   });
+
+  it("occludes ground columns hidden beneath a bottom taskbar/Dock bar", () => {
+    const world = new World(1200, 800);
+    // Full-width Windows taskbar at bottom
+    world.applySurfaces(
+      { windows: [], bar: { id: 1, x: 0, y: 752, w: 1200, h: 48 }, fullscreen: false },
+      1200,
+      800,
+    );
+    const ground = world.pileAt("ground")!;
+    assert.equal(ground.isOccludedAt(100), true);
+    assert.equal(ground.isOccludedAt(600), true);
+    assert.equal(ground.isOccludedAt(1100), true);
+
+    // Narrow macOS Dock leaves outer ground columns unoccluded
+    world.applySurfaces(
+      { windows: [], bar: { id: 1, x: 250, y: 735, w: 700, h: 65 }, fullscreen: false },
+      1200,
+      800,
+    );
+    assert.equal(ground.isOccludedAt(100), false);
+    assert.equal(ground.isOccludedAt(600), true);
+    assert.equal(ground.isOccludedAt(1100), false);
+  });
 });

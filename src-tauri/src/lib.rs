@@ -99,7 +99,7 @@ pub fn run() {
                 );
             }
 
-            // Thread A: poll surfaces (~6.6 Hz, emit on change or every 2 s)
+            // Thread A: poll surfaces (~6.6 Hz, emit on change or every 2 s) + refresh monitor/DPI
             let app_surfaces = app.handle().clone();
             let win_topmost = win.clone();
             std::thread::spawn(move || {
@@ -108,7 +108,8 @@ pub fn run() {
                 let mut last_topmost = Instant::now();
                 let mut first_emit = true;
                 loop {
-                    let s = platform::surfaces(origin_phys, size_phys, scale);
+                    let m = *app_surfaces.state::<AppState>().monitor.lock().unwrap();
+                    let s = platform::surfaces(m.origin_phys, m.size_phys, m.scale);
                     let changed = last.as_ref() != Some(&s);
                     if changed || last_emit.elapsed() >= Duration::from_secs(2) {
                         if debug && changed {
@@ -129,6 +130,32 @@ pub fn run() {
                         last_emit = Instant::now();
                     }
                     if last_topmost.elapsed() >= Duration::from_secs(2) {
+                        if let Ok(Some(mon)) = win_topmost.primary_monitor() {
+                            let pos = *mon.position();
+                            let sz = *mon.size();
+                            let next = MonitorInfo {
+                                origin_phys: (pos.x as f64, pos.y as f64),
+                                size_phys: (sz.width as f64, sz.height as f64),
+                                scale: mon.scale_factor(),
+                            };
+                            let state = app_surfaces.state::<AppState>();
+                            let mut cur = state.monitor.lock().unwrap();
+                            if (cur.origin_phys.0 - next.origin_phys.0).abs() > 0.5
+                                || (cur.origin_phys.1 - next.origin_phys.1).abs() > 0.5
+                                || (cur.size_phys.0 - next.size_phys.0).abs() > 0.5
+                                || (cur.size_phys.1 - next.size_phys.1).abs() > 0.5
+                                || (cur.scale - next.scale).abs() > 0.01
+                            {
+                                *cur = next;
+                                drop(cur);
+                                let win_resize = win_topmost.clone();
+                                let _ = app_surfaces.run_on_main_thread(move || {
+                                    let _ = win_resize.set_position(PhysicalPosition::new(pos.x, pos.y));
+                                    let _ = win_resize.set_size(PhysicalSize::new(sz.width, sz.height));
+                                    platform::setup_overlay(&win_resize);
+                                });
+                            }
+                        }
                         platform::maintain_topmost(&win_topmost);
                         last_topmost = Instant::now();
                     }
@@ -141,7 +168,8 @@ pub fn run() {
             std::thread::spawn(move || {
                 let mut last: Option<platform::CursorPos> = None;
                 loop {
-                    if let Some(pos) = platform::cursor(origin_phys, scale) {
+                    let m = *app_cursor.state::<AppState>().monitor.lock().unwrap();
+                    if let Some(pos) = platform::cursor(m.origin_phys, m.scale) {
                         if last != Some(pos) {
                             let _ = app_cursor.emit("cursor", pos);
                             last = Some(pos);

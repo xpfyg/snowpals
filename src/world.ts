@@ -139,22 +139,29 @@ export class World {
       bar.occ.fill(0);
     }
 
-    // Ground is occluded by any window covering (colX, screenH - 1)
+    // Ground is occluded by any window covering (colX, screenH - 1) OR by a bottom taskbar/Dock bar covering it
     const ground = this.piles.get("ground");
     if (ground) {
       const py = this.screenH - 1;
+      const bottomBar =
+        this.barRect && this.barRect.y + this.barRect.h >= this.screenH - 16 ? this.barRect : null;
       for (let c = 0; c < ground.count; c++) {
         const px = ground.colX(c);
         let occ = false;
-        for (const front of windows) {
-          if (
-            px >= front.x &&
-            px <= front.x + front.w &&
-            py >= front.y &&
-            py <= front.y + front.h
-          ) {
-            occ = true;
-            break;
+        if (bottomBar && px >= bottomBar.x && px <= bottomBar.x + bottomBar.w) {
+          occ = true;
+        }
+        if (!occ) {
+          for (const front of windows) {
+            if (
+              px >= front.x &&
+              px <= front.x + front.w &&
+              py >= front.y &&
+              py <= front.y + front.h
+            ) {
+              occ = true;
+              break;
+            }
           }
         }
         const nextOcc = occ ? 1 : 0;
