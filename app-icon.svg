@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#14294a" />
+      <stop offset="100%" stop-color="#1e4068" />
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="35%" r="55%">
+      <stop offset="0%" stop-color="#6cc2ff" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#14294a" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+  <rect x="32" y="32" width="960" height="960" rx="220" fill="url(#bg)" />
+  <rect x="32" y="32" width="960" height="960" rx="220" fill="url(#glow)" />
+
+  <!-- Snow hill at bottom -->
+  <path d="M 32 760 Q 280 690 512 735 T 992 755 L 992 772 A 220 220 0 0 1 772 992 L 252 992 A 220 220 0 0 1 32 772 Z" fill="#eef6ff" />
+
+  <!-- Falling snow dots -->
+  <circle cx="190" cy="240" r="16" fill="#ffffff" opacity="0.85" />
+  <circle cx="290" cy="170" r="10" fill="#ffffff" opacity="0.6" />
+  <circle cx="835" cy="390" r="13" fill="#ffffff" opacity="0.7" />
+  <circle cx="165" cy="480" r="11" fill="#ffffff" opacity="0.55" />
+
+  <!-- Snowflake top right -->
+  <g transform="translate(760, 235)" stroke="#ffffff" stroke-width="18" stroke-linecap="round">
+    <line x1="0" y1="-82" x2="0" y2="82" />
+    <line x1="-71" y1="-41" x2="71" y2="41" />
+    <line x1="-71" y1="41" x2="71" y2="-41" />
+    <line x1="0" y1="-52" x2="-22" y2="-70" />
+    <line x1="0" y1="-52" x2="22" y2="-70" />
+    <line x1="0" y1="52" x2="-22" y2="70" />
+    <line x1="0" y1="52" x2="22" y2="70" />
+    <line x1="-45" y1="-26" x2="-68" y2="-16" />
+    <line x1="-45" y1="-26" x2="-52" y2="-52" />
+    <line x1="45" y1="26" x2="68" y2="16" />
+    <line x1="45" y1="26" x2="52" y2="52" />
+    <line x1="-45" y1="26" x2="-52" y2="52" />
+    <line x1="-45" y1="26" x2="-68" y2="16" />
+    <line x1="45" y1="-26" x2="52" y2="-52" />
+    <line x1="45" y1="-26" x2="68" y2="-16" />
+  </g>
+
+  <!-- Cute Penguin -->
+  <g transform="translate(500, 585)">
+    <!-- Body -->
+    <ellipse cx="0" cy="40" rx="215" ry="225" fill="#232c3d" />
+    <!-- Belly -->
+    <ellipse cx="0" cy="85" rx="152" ry="155" fill="#f8fbff" />
+    <!-- Face mask -->
+    <circle cx="-62" cy="-35" r="78" fill="#f8fbff" />
+    <circle cx="62" cy="-35" r="78" fill="#f8fbff" />
+    <!-- Eyes -->
+    <circle cx="-72" cy="-35" r="24" fill="#18202e" />
+    <circle cx="72" cy="-35" r="24" fill="#18202e" />
+    <circle cx="-80" cy="-44" r="8" fill="#ffffff" />
+    <circle cx="64" cy="-44" r="8" fill="#ffffff" />
+    <!-- Blush -->
+    <ellipse cx="-118" cy="12" rx="28" ry="16" fill="#ff9eb5" opacity="0.65" />
+    <ellipse cx="118" cy="12" rx="28" ry="16" fill="#ff9eb5" opacity="0.65" />
+    <!-- Beak -->
+    <path d="M -34 0 Q 0 -18 34 0 Q 0 38 -34 0 Z" fill="#ff9f38" />
+    <!-- Red scarf -->
+    <path d="M -155 86 Q 0 132 155 86 L 146 132 Q 0 176 -146 132 Z" fill="#e54545" />
+    <rect x="65" y="102" width="44" height="96" rx="18" fill="#d43737" />
+    <!-- Red Beanie -->
+    <path d="M -165 -128 Q -150 -290 0 -290 Q 150 -290 165 -128 Z" fill="#e54545" />
+    <rect x="-182" y="-152" width="364" height="54" rx="27" fill="#ffffff" />
+    <circle cx="0" cy="-315" r="40" fill="#ffffff" />
+  </g>
+</svg>

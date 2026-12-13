@@ -1,0 +1,327 @@
+use std::ffi::{c_void, CStr};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use core_foundation::array::CFArray;
+use core_foundation::base::{CFType, TCFType};
+use core_foundation::boolean::CFBoolean;
+use core_foundation::dictionary::CFDictionary;
+use core_foundation::number::CFNumber;
+use core_foundation::string::CFString;
+use core_graphics::display::{
+    kCGNullWindowID, kCGWindowListExcludeDesktopElements, kCGWindowListOptionOnScreenOnly,
+    CGWindowListCopyWindowInfo,
+};
+use core_graphics::event::CGEvent;
+use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+use core_graphics::geometry::{CGPoint, CGRect, CGSize};
+use objc2::MainThreadMarker;
+use objc2_app_kit::{NSScreen, NSWindow, NSWindowCollectionBehavior};
+use tauri::WebviewWindow;
+
+use super::{CursorPos, Rect, Surfaces};
+
+extern "C" {
+    fn CFPreferencesCopyAppValue(
+        key: core_foundation::string::CFStringRef,
+        application_id: core_foundation::string::CFStringRef,
+    ) -> core_foundation::base::CFTypeRef;
+}
+
+type CoreDockGetRectFn = unsafe extern "C" fn(*mut CGRect);
+type CoreDockGetOrientationFn = unsafe extern "C" fn(*mut i32, *mut i32);
+
+struct DockApi {
+    get_rect: Option<CoreDockGetRectFn>,
+    get_ori: Option<CoreDockGetOrientationFn>,
+}
+
+fn dock_api() -> &'static DockApi {
+    static API: OnceLock<DockApi> = OnceLock::new();
+    API.get_or_init(|| unsafe {
+        let r_sym = libc::dlsym(
+            libc::RTLD_DEFAULT,
+            CStr::from_bytes_with_nul_unchecked(b"CoreDockGetRect\0").as_ptr(),
+        );
+        let o_sym = libc::dlsym(
+            libc::RTLD_DEFAULT,
+            CStr::from_bytes_with_nul_unchecked(b"CoreDockGetOrientationAndPinning\0").as_ptr(),
+        );
+        DockApi {
+            get_rect: if r_sym.is_null() {
+                None
+            } else {
+                Some(std::mem::transmute::<*mut c_void, CoreDockGetRectFn>(r_sym))
+            },
+            get_ori: if o_sym.is_null() {
+                None
+            } else {
+                Some(std::mem::transmute::<*mut c_void, CoreDockGetOrientationFn>(
+                    o_sym,
+                ))
+            },
+        }
+    })
+}
+
+struct DockPrefsCache {
+    fetched: Instant,
+    autohide: bool,
+    est_width: f64,
+}
+
+fn dock_prefs(screen_w: f64) -> (bool, f64) {
+    static CACHE: OnceLock<Mutex<DockPrefsCache>> = OnceLock::new();
+    let lock = CACHE.get_or_init(|| {
+        Mutex::new(DockPrefsCache {
+            fetched: Instant::now() - Duration::from_secs(10),
+            autohide: false,
+            est_width: 560.0,
+        })
+    });
+    let mut guard = lock.lock().unwrap();
+    if guard.fetched.elapsed() < Duration::from_secs(5) {
+        return (guard.autohide, guard.est_width);
+    }
+
+    let app_id = CFString::new("com.apple.dock");
+    let autohide = unsafe {
+        let k = CFString::new("autohide");
+        let v = CFPreferencesCopyAppValue(k.as_concrete_TypeRef(), app_id.as_concrete_TypeRef());
+        if v.is_null() {
+            false
+        } else {
+            let cf = CFType::wrap_under_create_rule(v);
+            cf.downcast::<CFBoolean>().map(bool::from).unwrap_or(false)
+        }
+    };
+
+    let tile_size = unsafe {
+        let k = CFString::new("tilesize");
+        let v = CFPreferencesCopyAppValue(k.as_concrete_TypeRef(), app_id.as_concrete_TypeRef());
+        if v.is_null() {
+            52.0
+        } else {
+            let cf = CFType::wrap_under_create_rule(v);
+            cf.downcast::<CFNumber>()
+                .and_then(|n| n.to_f64())
+                .unwrap_or(52.0)
+        }
+    };
+
+    let pers_count = unsafe {
+        let k = CFString::new("persistent-apps");
+        let v = CFPreferencesCopyAppValue(k.as_concrete_TypeRef(), app_id.as_concrete_TypeRef());
+        if v.is_null() {
+            10usize
+        } else {
+            let cf = CFType::wrap_under_create_rule(v);
+            cf.downcast::<CFArray<*const c_void>>()
+                .map(|a| a.len() as usize)
+                .unwrap_or(10)
+        }
+    };
+
+    let total_tiles = (pers_count + 4).max(6) as f64;
+    let raw_w = total_tiles * (tile_size + 6.4) + 36.0;
+    let est_w = raw_w.clamp(340.0, (screen_w - 40.0).max(340.0));
+
+    guard.fetched = Instant::now();
+    guard.autohide = autohide;
+    guard.est_width = est_w;
+    (autohide, est_w)
+}
+
+fn dict_i64(dict: &CFDictionary<CFString, CFType>, key: &str) -> Option<i64> {
+    let k = CFString::new(key);
+    dict.find(&k)
+        .and_then(|v| v.downcast::<CFNumber>())
+        .and_then(|n| n.to_i64())
+}
+
+fn dict_f64(dict: &CFDictionary<CFString, CFType>, key: &str) -> Option<f64> {
+    let k = CFString::new(key);
+    dict.find(&k)
+        .and_then(|v| v.downcast::<CFNumber>())
+        .and_then(|n| n.to_f64())
+}
+
+fn dict_bool(dict: &CFDictionary<CFString, CFType>, key: &str) -> Option<bool> {
+    let k = CFString::new(key);
+    dict.find(&k)
+        .and_then(|v| v.downcast::<CFBoolean>())
+        .map(bool::from)
+}
+
+fn dict_string(dict: &CFDictionary<CFString, CFType>, key: &str) -> Option<String> {
+    let k = CFString::new(key);
+    dict.find(&k)
+        .and_then(|v| v.downcast::<CFString>())
+        .map(|s| s.to_string())
+}
+
+fn dict_rect(dict: &CFDictionary<CFString, CFType>, key: &str) -> Option<(f64, f64, f64, f64)> {
+    let k = CFString::new(key);
+    let raw = dict
+        .find(&k)?
+        .downcast::<CFDictionary<*const c_void, *const c_void>>()?;
+    let sub: CFDictionary<CFString, CFType> =
+        unsafe { CFDictionary::wrap_under_get_rule(raw.as_concrete_TypeRef()) };
+    let x = dict_f64(&sub, "X")?;
+    let y = dict_f64(&sub, "Y")?;
+    let w = dict_f64(&sub, "Width")?;
+    let h = dict_f64(&sub, "Height")?;
+    Some((x, y, w, h))
+}
+
+pub fn surfaces(origin_phys: (f64, f64), screen_size_phys: (f64, f64), scale: f64) -> Surfaces {
+    let s = if scale > 0.0 { scale } else { 1.0 };
+    let origin_x = origin_phys.0 / s;
+    let origin_y = origin_phys.1 / s;
+    let screen_w = screen_size_phys.0 / s;
+    let screen_h = screen_size_phys.1 / s;
+    let my_pid = std::process::id() as i64;
+
+    let mut windows = Vec::new();
+
+    unsafe {
+        let opts = kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements;
+        let arr_ref = CGWindowListCopyWindowInfo(opts, kCGNullWindowID);
+        if !arr_ref.is_null() {
+            let arr: CFArray<CFDictionary<CFString, CFType>> =
+                CFArray::wrap_under_create_rule(arr_ref as *const _);
+            for dict in arr.iter() {
+                let layer = dict_i64(&dict, "kCGWindowLayer").unwrap_or(-1);
+                if layer != 0 {
+                    continue;
+                }
+                let pid = dict_i64(&dict, "kCGWindowOwnerPID").unwrap_or(-1);
+                if pid == my_pid {
+                    continue;
+                }
+                if dict_bool(&dict, "kCGWindowIsOnscreen") == Some(false) {
+                    continue;
+                }
+                let alpha = dict_f64(&dict, "kCGWindowAlpha").unwrap_or(1.0);
+                if alpha <= 0.1 {
+                    continue;
+                }
+                let owner = dict_string(&dict, "kCGWindowOwnerName").unwrap_or_default();
+                if matches!(
+                    owner.as_str(),
+                    "Dock" | "程序坞" | "Wallpaper" | "Window Server" | "Control Center" | "Notification Center"
+                ) {
+                    continue;
+                }
+                let Some((bx, by, bw, bh)) = dict_rect(&dict, "kCGWindowBounds") else {
+                    continue;
+                };
+                if bw <= 80.0 || bh <= 40.0 {
+                    continue;
+                }
+                let lx = bx - origin_x;
+                let ly = by - origin_y;
+                if lx + bw <= 0.0 || lx >= screen_w || ly + bh <= 0.0 || ly >= screen_h {
+                    continue;
+                }
+                let id = dict_i64(&dict, "kCGWindowNumber").unwrap_or(0) as u64;
+                windows.push(Rect {
+                    id,
+                    x: (lx * 10.0).round() / 10.0,
+                    y: (ly * 10.0).round() / 10.0,
+                    w: (bw * 10.0).round() / 10.0,
+                    h: (bh * 10.0).round() / 10.0,
+                });
+            }
+        }
+    }
+
+    // Dock detection
+    let (autohide, est_w) = dock_prefs(screen_w);
+    let cur = cursor(origin_phys, scale);
+    let auto_hidden_offscreen = autohide && cur.map(|c| c.y < screen_h - 96.0).unwrap_or(true);
+
+    let mut bar = None;
+    if !auto_hidden_offscreen {
+        let api = dock_api();
+        if let (Some(get_rect), Some(get_ori)) = (api.get_rect, api.get_ori) {
+            let mut rect = CGRect::new(&CGPoint::new(0.0, 0.0), &CGSize::new(0.0, 0.0));
+            let mut ori: i32 = 0;
+            let mut pin: i32 = 0;
+            unsafe {
+                get_rect(&mut rect);
+                get_ori(&mut ori, &mut pin);
+            }
+            if ori == 2 && rect.size.width > 60.0 && rect.size.height > 16.0 {
+                let inset = 7.0;
+                let bx = rect.origin.x - origin_x + inset;
+                let by = rect.origin.y - origin_y + 4.0;
+                let bw = (rect.size.width - inset * 2.0).max(60.0);
+                let bh = rect.size.height;
+                if by > 20.0 && by < screen_h {
+                    bar = Some(Rect {
+                        id: 1,
+                        x: (bx * 10.0).round() / 10.0,
+                        y: (by * 10.0).round() / 10.0,
+                        w: (bw * 10.0).round() / 10.0,
+                        h: (bh * 10.0).round() / 10.0,
+                    });
+                }
+            }
+        } else if !autohide {
+            // Fallback estimate when CoreDock private symbol is unavailable
+            let est_h = 64.0;
+            let bx = (screen_w - est_w) * 0.5;
+            let by = screen_h - est_h;
+            bar = Some(Rect {
+                id: 1,
+                x: (bx * 10.0).round() / 10.0,
+                y: (by * 10.0).round() / 10.0,
+                w: (est_w * 10.0).round() / 10.0,
+                h: est_h,
+            });
+        }
+    }
+
+    Surfaces {
+        windows,
+        bar,
+        fullscreen: false,
+    }
+}
+
+pub fn cursor(origin_phys: (f64, f64), scale: f64) -> Option<CursorPos> {
+    let s = if scale > 0.0 { scale } else { 1.0 };
+    let origin_x = origin_phys.0 / s;
+    let origin_y = origin_phys.1 / s;
+    let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState).ok()?;
+    let event = CGEvent::new(source).ok()?;
+    let loc = event.location();
+    Some(CursorPos {
+        x: ((loc.x - origin_x) * 2.0).round() / 2.0,
+        y: ((loc.y - origin_y) * 2.0).round() / 2.0,
+    })
+}
+
+pub fn setup_overlay(win: &WebviewWindow) {
+    if let Ok(ptr) = win.ns_window() {
+        unsafe {
+            let ns_win = &*(ptr as *const NSWindow);
+            // kCGStatusWindowLevel (25) + 1 = 26, sits above Dock (20)
+            ns_win.setLevel(26);
+            ns_win.setCollectionBehavior(
+                NSWindowCollectionBehavior::CanJoinAllSpaces
+                    | NSWindowCollectionBehavior::Stationary
+                    | NSWindowCollectionBehavior::IgnoresCycle,
+            );
+            ns_win.setHasShadow(false);
+            if let Some(mtm) = MainThreadMarker::new() {
+                if let Some(screen) = NSScreen::mainScreen(mtm) {
+                    ns_win.setFrame_display(screen.frame(), true);
+                }
+            }
+        }
+    }
+}
+
+pub fn maintain_topmost(_win: &WebviewWindow) {}

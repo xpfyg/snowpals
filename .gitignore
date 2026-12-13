@@ -1,0 +1,12 @@
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+.DS_Store
+*.dmg
+*.app.tar.gz
+*.exe
+*.msi
+*.deb
+*.AppImage
+dmg_staging/
