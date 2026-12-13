@@ -11,9 +11,25 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowW, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindow,
     GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic,
     IsWindowVisible, IsZoomed, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE, GW_OWNER,
-    HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WS_CAPTION, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WS_BORDER, WS_CAPTION,
+    WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_STATICEDGE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
+
+const STRIP_STYLE: u32 = WS_CAPTION
+    | WS_THICKFRAME
+    | WS_MINIMIZEBOX
+    | WS_MAXIMIZEBOX
+    | WS_SYSMENU
+    | WS_BORDER
+    | WS_DLGFRAME;
+const STRIP_EXSTYLE: u32 = WS_EX_WINDOWEDGE
+    | WS_EX_CLIENTEDGE
+    | WS_EX_STATICEDGE
+    | WS_EX_DLGMODALFRAME
+    | WS_EX_APPWINDOW;
+const KEEP_EXSTYLE: u32 = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
 
 use super::{cursor_to_logical, to_logical, CursorPos, Rect, Surfaces};
 
@@ -261,10 +277,20 @@ pub fn cursor(origin_phys: (f64, f64), scale: f64) -> Option<CursorPos> {
 pub fn setup_overlay(win: &WebviewWindow) {
     if let Ok(hwnd) = win.hwnd() {
         let h = hwnd.0 as HWND;
+        let mut style_changed = false;
         unsafe {
-            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
-            let next = ex | (WS_EX_TOOLWINDOW as isize) | (WS_EX_NOACTIVATE as isize);
-            SetWindowLongPtrW(h, GWL_EXSTYLE, next);
+            let cur_style = GetWindowLongPtrW(h, GWL_STYLE) as u32;
+            let next_style = (cur_style & !STRIP_STYLE) | WS_POPUP;
+            if next_style != cur_style {
+                SetWindowLongPtrW(h, GWL_STYLE, (next_style as i32) as isize);
+                style_changed = true;
+            }
+
+            let cur_ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+            let next_ex = (cur_ex & !STRIP_EXSTYLE) | KEEP_EXSTYLE;
+            if next_ex != cur_ex {
+                SetWindowLongPtrW(h, GWL_EXSTYLE, (next_ex as i32) as isize);
+            }
 
             // Suppress Windows 11 1px grey DWM border & rounded-corner clipping on transparent overlay
             let corner_pref: i32 = DWMWCP_DONOTROUND;
@@ -288,8 +314,43 @@ pub fn setup_overlay(win: &WebviewWindow) {
                 &ncrp as *const i32 as *const c_void,
                 size_of::<i32>() as u32,
             );
+
+            if style_changed {
+                SetWindowPos(
+                    h,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+            }
         }
-        maintain_topmost(win);
+        if !style_changed {
+            maintain_topmost(win);
+        }
+    }
+}
+
+/// Toggle click-through directly via GWL_EXSTYLE so tao never re-applies
+/// WS_CAPTION / WS_EX_WINDOWEDGE + SWP_FRAMECHANGED + ShowWindow (which flashes a full-screen frame box).
+pub fn set_ignore_cursor(win: &WebviewWindow, ignore: bool) {
+    if let Ok(hwnd) = win.hwnd() {
+        let h = hwnd.0 as HWND;
+        unsafe {
+            let cur_ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+            let base = (cur_ex & !STRIP_EXSTYLE) | KEEP_EXSTYLE;
+            let click_through = WS_EX_TRANSPARENT | WS_EX_LAYERED;
+            let next_ex = if ignore {
+                base | click_through
+            } else {
+                base & !click_through
+            };
+            if next_ex != cur_ex {
+                SetWindowLongPtrW(h, GWL_EXSTYLE, (next_ex as i32) as isize);
+            }
+        }
     }
 }
 

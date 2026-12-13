@@ -1,3 +1,4 @@
+import type { Pile } from "./pile.ts";
 import { getSprites } from "./sprites.ts";
 import type { World } from "./world.ts";
 
@@ -15,6 +16,7 @@ export interface Ball {
   spin: number;
   dropStartY: number;
   stackedOnId: number | null;
+  pushHold: number;
 }
 
 export interface Snowman {
@@ -32,24 +34,44 @@ export interface Snowman {
 export interface SnowballCallbacks {
   onShatter?: (x: number, y: number, r: number) => void;
   onSnowmanBuilt?: (x: number, y: number) => void;
+  onRollSpray?: (x: number, y: number, vx: number) => void;
 }
 
 const GRAVITY = 1400;
+const MIN_BALL_R = 4.5;
+const MAX_BALL_R = 24;
+
+function snowSink(r: number): number {
+  return Math.min(2.8, 0.9 + r * 0.09);
+}
 
 export class SnowballManager {
   balls: Ball[] = [];
   snowmen: Snowman[] = [];
+  activeBallId: number | null = null;
   private nextId = 1;
   private spawnCooldown = 0;
+  private rollSprayCarry = 0;
 
   clear(): void {
     this.balls.length = 0;
     this.snowmen.length = 0;
+    this.activeBallId = null;
+    this.rollSprayCarry = 0;
+  }
+
+  isActivelyRolling(): boolean {
+    return this.activeBallId !== null;
+  }
+
+  clearActiveRoll(): void {
+    this.activeBallId = null;
   }
 
   removeBall(id: number): void {
     const idx = this.balls.findIndex((b) => b.id === id);
     if (idx !== -1) this.balls.splice(idx, 1);
+    if (this.activeBallId === id) this.activeBallId = null;
   }
 
   spawnBall(x: number, y: number, r: number, pileId: string | null, state: BallState = "rest"): Ball {
@@ -65,6 +87,7 @@ export class SnowballManager {
       spin: 0,
       dropStartY: y,
       stackedOnId: null,
+      pushHold: 0,
     };
     this.balls.push(b);
     return b;
@@ -132,6 +155,160 @@ export class SnowballManager {
     return chain;
   }
 
+  private hasChildStacked(ballId: number): boolean {
+    return this.balls.some((c) => c.state === "rest" && c.stackedOnId === ballId);
+  }
+
+  private findRollPile(cx: number, cy: number, world: World): Pile | null {
+    // 1. Keep generous hand-wobble comfort band for the currently rolled ball
+    if (this.activeBallId !== null) {
+      const ab = this.balls.find((b) => b.id === this.activeBallId);
+      if (ab && ab.state === "rest" && ab.stackedOnId === null && ab.pileId && !this.hasChildStacked(ab.id)) {
+        const p = world.pileAt(ab.pileId);
+        if (p && cx >= p.x - ab.r - 28 && cx <= p.x + p.w + ab.r + 28) {
+          const h = p.containsX(cx) ? p.heightAt(cx) : 0;
+          const topBand = p.y - Math.max(h + 34, ab.r * 2.6 + 22);
+          if (cy >= topBand && cy <= p.y + 22) return p;
+        }
+      }
+    }
+
+    // 2. Hovering over an existing unstacked resting ball counts as its pile
+    for (const b of this.balls) {
+      if (b.state !== "rest" || b.stackedOnId !== null || !b.pileId || this.hasChildStacked(b.id)) continue;
+      const p = world.pileAt(b.pileId);
+      if (p && Math.abs(cx - b.x) <= b.r + 14 && cy <= p.y + 12 && cy >= p.y - b.r * 2.2 - 14) {
+        return p;
+      }
+    }
+
+    // 3. Front-to-back surfaces: bar -> windows -> ground
+    const bar = world.pileAt("bar");
+    if (bar) {
+      if (bar.containsX(cx) && !bar.isOccludedAt(cx) && cy >= bar.surfaceY(cx) - 18 && cy <= bar.y + 10) {
+        return bar;
+      }
+      if (
+        world.barRect &&
+        cx >= world.barRect.x &&
+        cx <= world.barRect.x + world.barRect.w &&
+        cy > world.barRect.y + 10 &&
+        cy <= world.barRect.y + world.barRect.h
+      ) {
+        return null;
+      }
+    }
+
+    for (const w of world.lastWindows) {
+      const p = world.pileAt(`w:${w.id}`);
+      if (p && p.containsX(cx) && !p.isOccludedAt(cx) && cy >= p.surfaceY(cx) - 18 && cy <= p.y + 10) {
+        return p;
+      }
+      if (cx >= w.x && cx <= w.x + w.w && cy > w.y + 10 && cy <= w.y + w.h) {
+        return null;
+      }
+    }
+
+    const ground = world.pileAt("ground");
+    if (
+      ground &&
+      ground.containsX(cx) &&
+      !ground.isOccludedAt(cx) &&
+      cy >= ground.surfaceY(cx) - 20 &&
+      cy <= ground.y + 12
+    ) {
+      return ground;
+    }
+
+    return null;
+  }
+
+  private rollBallTo(b: Ball, pile: Pile, newX: number, cb?: SnowballCallbacks): number {
+    const moved = newX - b.x;
+    if (Math.abs(moved) <= 0.01) return 0;
+
+    if (b.r < MAX_BALL_R) {
+      const snowArea = pile.sweepTake(b.x, newX, b.r);
+      if (snowArea > 0) {
+        const area = Math.PI * b.r * b.r + snowArea * 0.85;
+        b.r = Math.min(MAX_BALL_R, Math.sqrt(area / Math.PI));
+      }
+    }
+
+    b.x = newX;
+    b.spin += moved / Math.max(3.5, b.r);
+    if (pile.containsX(b.x) && !pile.isOccludedAt(b.x)) {
+      b.y = pile.surfaceY(b.x) - b.r + snowSink(b.r);
+    }
+
+    this.rollSprayCarry += Math.abs(moved);
+    if (this.rollSprayCarry >= 18) {
+      this.rollSprayCarry = 0;
+      const dir = moved > 0 ? 1 : -1;
+      cb?.onRollSpray?.(
+        b.x - dir * b.r * 0.65,
+        b.y + b.r * 0.72,
+        -dir * (35 + Math.min(90, Math.abs(b.vx) * 0.25)),
+      );
+    }
+    return moved;
+  }
+
+  private pushAheadBalls(
+    pusher: Ball,
+    oldX: number,
+    dir: 1 | -1,
+    pile: Pile,
+    world: World,
+    cb?: SnowballCallbacks,
+  ): void {
+    const ahead: Ball[] = [];
+    for (const o of this.balls) {
+      if (
+        o.id !== pusher.id &&
+        o.state === "rest" &&
+        o.stackedOnId === null &&
+        o.pileId === pile.id &&
+        (o.x - oldX) * dir > 0
+      ) {
+        ahead.push(o);
+      }
+    }
+    ahead.sort((a, c) => Math.abs(a.x - oldX) - Math.abs(c.x - oldX));
+
+    const clamped = pile.kind === "ground" || pile.w >= world.screenW - 8;
+    let curPusher = pusher;
+    for (const o of ahead) {
+      const need = curPusher.x + dir * (curPusher.r + o.r);
+      if ((need - o.x) * dir <= 0) break;
+      if (this.hasChildStacked(o.id)) {
+        // Don't push a partial snowman base; stop gently against it
+        curPusher.vx = 0;
+        break;
+      }
+      if (clamped) {
+        const lo = pile.x + o.r;
+        const hi = pile.x + pile.w - o.r;
+        const nextX = lo < hi ? Math.max(lo, Math.min(hi, need)) : o.x;
+        this.rollBallTo(o, pile, nextX, cb);
+        o.vx = curPusher.vx * 0.75;
+        o.pushHold = 0.03;
+      } else if (!pile.containsX(need) || pile.isOccludedAt(need)) {
+        o.x = need;
+        o.state = "fall";
+        o.pileId = null;
+        o.dropStartY = o.y;
+        o.vx = dir * Math.max(110, Math.abs(curPusher.vx) * 0.75);
+        o.vy = -35;
+      } else {
+        this.rollBallTo(o, pile, need, cb);
+        o.vx = curPusher.vx * 0.75;
+        o.pushHold = 0.03;
+      }
+      curPusher = o;
+    }
+  }
+
   /** Called when user moves mouse horizontally over snow without dragging. */
   handleCursorSweep(
     cx: number,
@@ -139,38 +316,92 @@ export class SnowballManager {
     cvx: number,
     cdx: number,
     world: World,
+    cb?: SnowballCallbacks,
   ): void {
-    // 1. Push any resting ball near cursor
-    for (const b of this.balls) {
-      if (b.state !== "rest" || b.stackedOnId !== null || !b.pileId) continue;
-      const dx = cx - b.x;
-      const dy = cy - b.y;
-      if (Math.abs(dx) <= b.r + 8 && Math.abs(dy) <= b.r + 10) {
-        const pile = world.pileAt(b.pileId);
-        if (!pile) continue;
-        b.x += cdx;
-        b.spin += cdx / Math.max(4, b.r);
-        const taken = pile.take(b.x, b.r + 2, Math.abs(cdx) * 0.25);
-        if (taken > 0) {
-          b.r = Math.min(22, Math.sqrt(b.r * b.r + taken * 2.4));
-        }
-        b.y = pile.surfaceY(b.x) - b.r + 1.5;
-        return;
+    const pile = this.findRollPile(cx, cy, world);
+    if (!pile) {
+      this.activeBallId = null;
+      return;
+    }
+    if (Math.abs(cdx) <= 0.25) return;
+
+    let b: Ball | null = null;
+
+    // 1. Keep rolling the active ball if cursor stays within reach
+    if (this.activeBallId !== null) {
+      const ab = this.balls.find((x) => x.id === this.activeBallId);
+      if (
+        ab &&
+        ab.state === "rest" &&
+        ab.stackedOnId === null &&
+        ab.pileId === pile.id &&
+        !this.hasChildStacked(ab.id) &&
+        Math.abs(ab.x - (cx - cdx)) <= ab.r + 64
+      ) {
+        b = ab;
       }
     }
 
-    // 2. Otherwise spawn a new snowball if sweeping fast over snow > 3px
-    if (this.spawnCooldown > 0 || Math.abs(cvx) <= 150 || this.balls.length >= 16) return;
-    for (const pile of world.getAllPiles()) {
-      if (!pile.containsX(cx) || pile.isOccludedAt(cx)) continue;
-      const sy = pile.surfaceY(cx);
-      if (cy >= sy - 10 && cy <= sy + 8 && pile.heightAt(cx) > 3) {
-        pile.take(cx, 8, 2.2);
-        const b = this.spawnBall(cx, sy - 6 + 1.5, 6, pile.id, "rest");
-        b.vx = cvx * 0.15;
-        this.spawnCooldown = 0.45;
-        return;
+    // 2. Otherwise pick up a resting ball under cursor, or start a fresh one
+    if (!b) {
+      const resting = this.balls.find(
+        (x) => x.state === "rest" && x.pileId === pile.id && Math.abs(x.x - cx) <= x.r + 14,
+      );
+      if (resting) {
+        if (resting.stackedOnId !== null || this.hasChildStacked(resting.id)) {
+          this.activeBallId = null;
+          return;
+        }
+        b = resting;
+      } else if (
+        this.spawnCooldown <= 0 &&
+        this.balls.length < 18 &&
+        Math.abs(cdx) >= 1.1 &&
+        pile.containsX(cx) &&
+        !pile.isOccludedAt(cx) &&
+        pile.heightAt(cx) > 1.6
+      ) {
+        const r0 = MIN_BALL_R;
+        pile.take(cx, 6, 1.4);
+        b = this.spawnBall(cx, pile.surfaceY(cx) - r0 + snowSink(r0), r0, pile.id, "rest");
+        this.spawnCooldown = 0.18;
       }
+    }
+
+    if (!b) return;
+    this.activeBallId = b.id;
+
+    // Mass-scaled follow: light tiny balls respond crisply; giant snowballs feel weighty & plush
+    const follow = Math.max(0.64, Math.min(0.92, 0.92 - (b.r - MIN_BALL_R) * 0.013));
+    const rawDelta = (cx - b.x) * follow;
+    const maxStep = Math.max(26, Math.abs(cdx) * 1.25);
+    const stepDelta = Math.max(-maxStep, Math.min(maxStep, rawDelta));
+    let newX = b.x + stepDelta;
+
+    const clamped = pile.kind === "ground" || pile.w >= world.screenW - 8;
+    if (clamped) {
+      const lo = pile.x + b.r;
+      const hi = pile.x + pile.w - b.r;
+      if (lo < hi) newX = Math.max(lo, Math.min(hi, newX));
+    } else if (!pile.containsX(newX) || pile.isOccludedAt(newX)) {
+      const dir: 1 | -1 = stepDelta >= 0 ? 1 : -1;
+      b.x = newX;
+      b.state = "fall";
+      b.pileId = null;
+      b.dropStartY = b.y;
+      b.vx = Math.max(-340, Math.min(340, Math.abs(cvx) > 40 ? cvx * 0.45 : dir * 110));
+      b.vy = -25;
+      this.activeBallId = null;
+      return;
+    }
+
+    const oldX = b.x;
+    const moved = this.rollBallTo(b, pile, newX, cb);
+    const targetVx = Math.max(-420, Math.min(420, cvx * 0.5));
+    b.vx = b.vx * 0.35 + targetVx * 0.65;
+    b.pushHold = 0.045;
+    if (Math.abs(moved) > 0.05) {
+      this.pushAheadBalls(b, oldX, moved > 0 ? 1 : -1, pile, world, cb);
     }
   }
 
@@ -221,16 +452,36 @@ export class SnowballManager {
           continue;
         }
 
-        if (Math.abs(b.vx) > 2) {
-          const stepX = b.vx * dt;
-          b.x += stepX;
-          b.spin += stepX / Math.max(4, b.r);
-          b.vx *= Math.pow(0.08, dt);
-          const taken = pile.take(b.x, b.r, Math.abs(stepX) * 0.14);
-          if (taken > 0) {
-            b.r = Math.min(22, Math.sqrt(b.r * b.r + taken * 1.8));
+        b.pushHold = Math.max(0, b.pushHold - dt);
+        if (b.pushHold <= 0 && Math.abs(b.vx) > 3) {
+          const oldX = b.x;
+          let nextX = b.x + b.vx * dt;
+          const clamped = pile.kind === "ground" || pile.w >= world.screenW - 8;
+          if (clamped) {
+            const lo = pile.x + b.r;
+            const hi = pile.x + pile.w - b.r;
+            if (lo < hi && (nextX < lo || nextX > hi)) {
+              nextX = Math.max(lo, Math.min(hi, nextX));
+              b.vx = -b.vx * 0.25;
+            }
           }
-        } else {
+          if (!clamped && (!pile.containsX(nextX) || pile.isOccludedAt(nextX))) {
+            b.x = nextX;
+            b.state = "fall";
+            b.pileId = null;
+            b.dropStartY = b.y;
+            b.vy = -20;
+            if (this.activeBallId === b.id) this.activeBallId = null;
+            continue;
+          }
+          const dir: 1 | -1 = b.vx > 0 ? 1 : -1;
+          this.rollBallTo(b, pile, nextX, cb);
+          this.pushAheadBalls(b, oldX, dir, pile, world, cb);
+          b.vx *= Math.pow(0.24, dt);
+          const decel = (115 + b.r * 3.5) * dt;
+          if (Math.abs(b.vx) <= decel) b.vx = 0;
+          else b.vx -= Math.sign(b.vx) * decel;
+        } else if (b.pushHold <= 0) {
           b.vx = 0;
         }
 
@@ -238,8 +489,9 @@ export class SnowballManager {
           b.state = "fall";
           b.pileId = null;
           b.dropStartY = b.y;
+          if (this.activeBallId === b.id) this.activeBallId = null;
         } else {
-          b.y = pile.surfaceY(b.x) - b.r + 1.5;
+          b.y = pile.surfaceY(b.x) - b.r + snowSink(b.r);
         }
         continue;
       }
@@ -397,25 +649,33 @@ export class SnowballManager {
 }
 
 export function drawSnowball(ctx: CanvasRenderingContext2D, b: Ball): void {
-  const { snowballBody, snowballSpecks } = getSprites();
+  const { snowballBody, snowballSpecks, contactShadow } = getSprites();
   const d = b.r * 2;
   ctx.save();
   ctx.translate(b.x, b.y);
 
-  // Soft contact shadow when resting on snow
+  // Soft feathered contact shadow when resting on snow
   if (b.state === "rest") {
-    ctx.fillStyle = "rgba(35, 58, 102, 0.22)";
-    ctx.beginPath();
-    ctx.ellipse(0, b.r - 1.5, b.r * 0.85, Math.max(2, b.r * 0.22), 0, 0, Math.PI * 2);
-    ctx.fill();
+    const shH = Math.max(4.5, b.r * 0.34);
+    ctx.drawImage(contactShadow, -b.r * 0.98, b.r - shH * 0.72, b.r * 1.96, shH);
   }
 
   // Top-left lit 3D snow sphere (does not rotate so lighting stays consistent)
   ctx.drawImage(snowballBody, -b.r, -b.r, d, d);
 
-  // Rotating snow texture dimples so rolling is clearly visible!
+  // Rotating packed-snow texture clumps so rolling is unmistakably visible
+  ctx.save();
   ctx.rotate(b.spin);
   ctx.drawImage(snowballSpecks, -b.r, -b.r, d, d);
+  ctx.restore();
+
+  // Soft picture-book twilight contour matching snowmen & critters
+  ctx.strokeStyle = "rgba(45, 55, 84, 0.38)";
+  ctx.lineWidth = 1.1;
+  ctx.beginPath();
+  ctx.arc(0, 0, Math.max(1, b.r - 0.35), 0, Math.PI * 2);
+  ctx.stroke();
+
   ctx.restore();
 }
 

@@ -185,6 +185,26 @@ export class Pile {
     return taken;
   }
 
+  /** Collect snow proportionally across the swept horizontal path of a rolling snowball. Returns collected snow area (px^2). */
+  sweepTake(fromX: number, toX: number, ballRadius: number): number {
+    const moved = Math.abs(toX - fromX);
+    if (moved <= 0.01) return 0;
+    const pad = Math.max(3, ballRadius * 0.8);
+    const lo = Math.max(0, this.colIndex(Math.min(fromX, toX) - pad));
+    const hi = Math.min(this.h.length - 1, this.colIndex(Math.max(fromX, toX) + pad));
+    if (hi < lo) return 0;
+    const frac = Math.min(0.62, (0.62 * moved) / Math.max(6, 1.5 * ballRadius));
+    let collected = 0;
+    for (let i = lo; i <= hi; i++) {
+      if (this.occ[i] || this.h[i] <= 0.02) continue;
+      const d = this.h[i] * frac;
+      this.h[i] -= d;
+      collected += d;
+    }
+    if (collected > 0) this.dirty = true;
+    return collected * this.colW;
+  }
+
   relax(dt: number): void {
     const threshold = 0.9;
     const factor = Math.min(1, dt * 15) * 0.3;

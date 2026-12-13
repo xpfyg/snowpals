@@ -460,6 +460,10 @@ pub fn setup_overlay(win: &WebviewWindow) {
 
 pub fn maintain_topmost(_win: &WebviewWindow) {}
 
+pub fn set_ignore_cursor(win: &WebviewWindow, ignore: bool) {
+    let _ = win.set_ignore_cursor_events(ignore);
+}
+
 pub fn is_display_asleep() -> bool {
     CGDisplay::main().is_asleep()
 }

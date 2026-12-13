@@ -122,21 +122,43 @@ function bakeSnowballSpecks(): HTMLCanvasElement {
   ctx.arc(s * 0.5, s * 0.5, s * 0.44, 0, Math.PI * 2);
   ctx.clip();
 
-  let seed = 1337;
-  const rand = (): number => {
-    seed = (seed * 16807) % 2147483647;
-    return (seed - 1) / 2147483646;
-  };
-  for (let i = 0; i < 26; i++) {
-    const r = 1.2 + rand() * 2.1;
-    const x = 8 + rand() * (s - 16);
-    const y = 8 + rand() * (s - 16);
-    const a = 0.24 + rand() * 0.28;
-    ctx.fillStyle = `rgba(148, 170, 208, ${a})`;
+  // Tactile packed-snow clumps (shadow crescent + crisp white cap) so rolling rotation reads clearly
+  const clumps: readonly [number, number, number][] = [
+    [28, 30, 6.2],
+    [64, 26, 5.4],
+    [72, 54, 6.8],
+    [42, 66, 5.8],
+    [22, 56, 4.6],
+    [52, 42, 4.8],
+    [62, 74, 4.5],
+    [38, 18, 4.0],
+  ];
+  for (const [x, y, r] of clumps) {
+    ctx.fillStyle = "rgba(132, 158, 204, 0.44)";
     ctx.beginPath();
     ctx.arc(x, y, r, 0, Math.PI * 2);
     ctx.fill();
+
+    ctx.fillStyle = "rgba(255, 255, 255, 0.78)";
+    ctx.beginPath();
+    ctx.arc(x - r * 0.24, y - r * 0.24, r * 0.74, 0, Math.PI * 2);
+    ctx.fill();
   }
+
+  // Subtle curved snow-pack seam arcs at asymmetric angles
+  ctx.strokeStyle = "rgba(126, 152, 198, 0.34)";
+  ctx.lineWidth = 2.6;
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  ctx.arc(s * 0.5, s * 0.5, s * 0.27, 0.35, 1.35);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(s * 0.5, s * 0.5, s * 0.34, 2.55, 3.45);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(s * 0.5, s * 0.5, s * 0.22, 4.5, 5.4);
+  ctx.stroke();
+
   ctx.restore();
   return c;
 }

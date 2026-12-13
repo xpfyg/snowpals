@@ -61,6 +61,18 @@ const treeDropCb = {
   },
 };
 
+const emitRollSpray = (x: number, y: number, vx: number): void => {
+  fx.addDroppedFlakes([
+    {
+      x,
+      y,
+      vx: vx + (Math.random() - 0.5) * 28,
+      vy: -22 - Math.random() * 32,
+      r: 1.4 + Math.random() * 1.3,
+    },
+  ]);
+};
+
 const input = new InputController(canvas, world, snowballs, director, trees, gifts, {
   onInteractiveChange: (on) => {
     void invoke("set_interactive", { on });
@@ -74,6 +86,7 @@ const input = new InputController(canvas, world, snowballs, director, trees, gif
   onTreeTap: (tr) => {
     trees.handleTap(tr, simTime, fx, treeDropCb);
   },
+  onRollSpray: emitRollSpray,
 });
 
 function applySettings(next: Settings): void {
@@ -116,6 +129,7 @@ function stepFixed(dt: number): void {
       fx.spawnHearts(x, y - 16, 4);
       fx.spawnSparkles(x, y - 10, 6);
     },
+    onRollSpray: emitRollSpray,
   });
   trees.step(dt, world, fx, treeDropCb);
   sky.step(dt, world, gifts, fx);

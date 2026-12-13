@@ -12,7 +12,7 @@ use tray::{AppState, MonitorInfo};
 
 #[tauri::command]
 fn set_interactive(win: WebviewWindow, on: bool) {
-    let _ = win.set_ignore_cursor_events(!on);
+    platform::set_ignore_cursor(&win, !on);
 }
 
 #[tauri::command]
@@ -81,11 +81,12 @@ pub fn run() {
 
             tray::build_tray(app.handle(), &initial)?;
 
-            platform::setup_overlay(&win);
             let _ = win.set_focusable(false);
             let _ = win.set_ignore_cursor_events(true);
+            platform::setup_overlay(&win);
             let _ = win.show();
             platform::setup_overlay(&win);
+            platform::set_ignore_cursor(&win, true);
 
             let debug = is_debug();
             if debug {

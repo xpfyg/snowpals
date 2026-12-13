@@ -1,6 +1,6 @@
 [package]
 name = "snowpals"
-version = "0.2.2"
+version = "0.2.3"
 description = "Cross-platform lightweight cozy Christmas desktop snow & animal critters"
 authors = ["xpfyg"]
 edition = "2021"

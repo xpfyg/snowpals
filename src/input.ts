@@ -38,12 +38,14 @@ export interface InputCallbacks {
   onGiftClick: (g: GiftBox) => void;
   onCritterTap: (c: Critter) => void;
   onTreeTap: (tr: ChristmasTree) => void;
+  onRollSpray?: (x: number, y: number, vx: number) => void;
 }
 
 export class InputController {
   cursor: CursorPos | null = null;
   private lastCursor: { x: number; y: number; t: number } | null = null;
   private interactive = false;
+  private offTimer: ReturnType<typeof setTimeout> | null = null;
   private drag: DragTarget | null = null;
   private downPos: { x: number; y: number; t: number } | null = null;
   private maxMove = 0;
@@ -130,26 +132,53 @@ export class InputController {
       if (dt > 0.004 && dt < 0.2) {
         const dx = pos.x - this.lastCursor.x;
         const vx = dx / dt;
-        this.snowballs.handleCursorSweep(pos.x, pos.y, vx, dx, this.world);
+        this.snowballs.handleCursorSweep(pos.x, pos.y, vx, dx, this.world, {
+          onRollSpray: this.cb.onRollSpray,
+        });
       }
     }
     this.lastCursor = { x: pos.x, y: pos.y, t: now };
     this.syncInteractive();
   }
 
+  private hitInteractiveTarget(): boolean {
+    if (this.drag !== null) return true;
+    if (!this.cursor) return false;
+    const { x, y } = this.cursor;
+    return (
+      this.gifts.hitTest(x, y) !== null ||
+      this.director.hitTestCritter(x, y) !== null ||
+      this.snowballs.hitTestBall(x, y) !== null ||
+      this.trees.hitTest(x, y) !== null
+    );
+  }
+
   private syncInteractive(): void {
-    let want = this.drag !== null;
-    if (!want && this.cursor) {
-      const { x, y } = this.cursor;
-      want =
-        this.gifts.hitTest(x, y) !== null ||
-        this.director.hitTestCritter(x, y) !== null ||
-        this.snowballs.hitTestBall(x, y) !== null ||
-        this.trees.hitTest(x, y) !== null;
+    const rawWant = this.hitInteractiveTarget();
+    if (rawWant) {
+      if (this.offTimer !== null) {
+        clearTimeout(this.offTimer);
+        this.offTimer = null;
+      }
+      if (!this.interactive) {
+        this.interactive = true;
+        this.cb.onInteractiveChange(true);
+      }
+      return;
     }
-    if (want !== this.interactive) {
-      this.interactive = want;
-      this.cb.onInteractiveChange(want);
+
+    // Debounce turning off click-through (220ms hysteresis) so rolling a snowball never flickers set_interactive
+    if (this.interactive && this.offTimer === null) {
+      this.offTimer = setTimeout(() => {
+        this.offTimer = null;
+        if (!this.hitInteractiveTarget()) {
+          this.snowballs.clearActiveRoll();
+          if (this.interactive) {
+            this.interactive = false;
+            this.cb.onInteractiveChange(false);
+          }
+        }
+      }, 220);
     }
   }
 
@@ -203,6 +232,7 @@ export class InputController {
     // 3. Snowball: drag & throw
     const ball = this.snowballs.hitTestBall(x, y);
     if (ball) {
+      this.snowballs.clearActiveRoll();
       ball.state = "drag";
       ball.pileId = null;
       ball.stackedOnId = null;

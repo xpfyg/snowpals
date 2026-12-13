@@ -65,4 +65,75 @@ describe("SnowballManager", () => {
     assert.equal(shattered, true);
     assert.equal(mgr.balls.length, 0);
   });
+
+  it("continuous horizontal cursor sweep rolls and grows a single snowball smoothly", () => {
+    const world = new World(1000, 800);
+    const ground = world.pileAt("ground")!;
+    for (let x = 150; x <= 600; x += 4) {
+      ground.add(x, 12);
+    }
+    const beforeSnow = ground.totalSnow();
+    const mgr = new SnowballManager();
+
+    let cx = 200;
+    for (let i = 0; i < 16; i++) {
+      const cdx = 18;
+      cx += cdx;
+      mgr.handleCursorSweep(cx, 792, cdx / (1 / 60), cdx, world);
+      mgr.step(1 / 60, world);
+    }
+
+    assert.equal(mgr.balls.length, 1);
+    assert.ok(mgr.balls[0].r > 10, `expected snowball to grow > 10px, got ${mgr.balls[0].r}`);
+    assert.ok(mgr.balls[0].x > 400, `expected snowball to track sweep > 400, got ${mgr.balls[0].x}`);
+    assert.ok(ground.totalSnow() < beforeSnow - 15, "expected snow trench carved along path");
+  });
+
+  it("rolling snowball coasts forward with inertia and decelerates to rest", () => {
+    const world = new World(1000, 800);
+    const ground = world.pileAt("ground")!;
+    for (let x = 150; x <= 700; x += 4) {
+      ground.add(x, 8);
+    }
+    const mgr = new SnowballManager();
+    let cx = 220;
+    for (let i = 0; i < 6; i++) {
+      const cdx = 14;
+      cx += cdx;
+      mgr.handleCursorSweep(cx, 794, cdx / (1 / 60), cdx, world);
+      mgr.step(1 / 60, world);
+    }
+    assert.equal(mgr.balls.length, 1);
+    const releaseX = mgr.balls[0].x;
+    assert.ok(mgr.balls[0].vx > 50, `expected positive coast velocity, got ${mgr.balls[0].vx}`);
+
+    // Release cursor and let inertia roll it to a gentle stop
+    for (let i = 0; i < 120; i++) {
+      mgr.step(1 / 60, world);
+    }
+    assert.ok(mgr.balls[0].x > releaseX + 20, "expected snowball to coast forward after release");
+    assert.equal(mgr.balls[0].vx, 0, "expected snowball to come to rest");
+  });
+
+  it("rolling a snowball into another resting snowball chain-pushes it forward", () => {
+    const world = new World(1000, 800);
+    const ground = world.pileAt("ground")!;
+    for (let x = 200; x <= 600; x += 4) {
+      ground.add(x, 6);
+    }
+    const mgr = new SnowballManager();
+    const b1 = mgr.spawnBall(300, ground.surfaceY(300) - 10 + 1.8, 10, "ground", "rest");
+    const b2 = mgr.spawnBall(332, ground.surfaceY(332) - 10 + 1.8, 10, "ground", "rest");
+    const b2Start = b2.x;
+
+    let cx = b1.x;
+    for (let i = 0; i < 8; i++) {
+      const cdx = 10;
+      cx += cdx;
+      mgr.handleCursorSweep(cx, 792, cdx / (1 / 60), cdx, world);
+      mgr.step(1 / 60, world);
+    }
+
+    assert.ok(b2.x > b2Start + 20, `expected ahead ball to be pushed forward, got ${b2.x}`);
+  });
 });

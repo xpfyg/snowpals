@@ -87,7 +87,7 @@ pub fn build_tray(app: &AppHandle, initial: &Settings) -> tauri::Result<()> {
     let sep1 = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let sep3 = PredefinedMenuItem::separator(app)?;
-    let title_item = MenuItem::with_id(app, "title", "❄︎ SnowPals v0.2.2", false, None::<&str>)?;
+    let title_item = MenuItem::with_id(app, "title", "❄︎ SnowPals v0.2.3", false, None::<&str>)?;
 
     let menu = Menu::with_items(
         app,
