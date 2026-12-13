@@ -25,9 +25,14 @@ export interface RigPose {
 }
 
 export function computeRigPose(c: Critter, t: number): RigPose {
-  const walking = c.state === "stroll" || c.state === "ladder" || c.state === "build";
+  const walking =
+    c.state === "stroll" ||
+    c.state === "ladder" ||
+    c.state === "build" ||
+    c.state === "roll_ball";
   const napping = c.state === "idle" && c.idleMode === "nap";
   const breathing = c.state === "idle" && c.idleMode === "breath";
+  const emoting = c.state === "emote";
 
   const stride = walking ? Math.sin(c.walkPhase) : 0;
   const liftL = walking ? Math.max(0, Math.cos(c.walkPhase)) * 2.5 : 0;
@@ -35,30 +40,38 @@ export function computeRigPose(c: Critter, t: number): RigPose {
 
   const breathSquash = walking
     ? Math.sin(c.walkPhase * 2) * 0.032
-    : Math.sin(t * 2.6 + c.id) * 0.025;
+    : emoting && c.emoteKind === "stretch"
+      ? -0.14 + Math.sin(t * 3.4) * 0.08
+      : Math.sin(t * 2.6 + c.id) * 0.025;
 
   const bodyBob = walking
     ? Math.abs(Math.sin(c.walkPhase)) * 2.5
-    : napping
-      ? -1.2 + Math.sin(t * 2.1 + c.id) * 0.45
-      : Math.sin(t * 2.6 + c.id) * 0.6;
+    : emoting && c.emoteKind === "stretch"
+      ? 2.2
+      : napping
+        ? -1.2 + Math.sin(t * 2.1 + c.id) * 0.45
+        : Math.sin(t * 2.6 + c.id) * 0.6;
 
   const bodyRot =
     c.state === "hit"
       ? -0.22
-      : walking
-        ? Math.sin(c.walkPhase) * 0.085
-        : napping
-          ? 0.08
-          : 0;
+      : c.state === "roll_ball"
+        ? 0.13 + Math.sin(c.walkPhase) * 0.04
+        : emoting && c.emoteKind === "dance"
+          ? Math.sin(t * 8.5 + c.id) * 0.16
+          : walking
+            ? Math.sin(c.walkPhase) * 0.085
+            : napping
+              ? 0.08
+              : 0;
 
   const headBob = walking
     ? Math.abs(Math.sin(c.walkPhase - 0.6)) * 1.4
     : Math.sin(t * 2.6 + c.id - 0.45) * 0.42;
 
   let headRot = 0;
-  if (c.sleighOverhead && !walking && c.state !== "hit") {
-    headRot = -0.2;
+  if ((c.sleighOverhead && !walking && c.state !== "hit") || (emoting && c.emoteKind === "peek_sky")) {
+    headRot = -0.24;
   } else if (c.hover) {
     headRot = 0.14 + Math.sin(t * 6) * 0.05;
   } else if (napping) {
@@ -68,7 +81,16 @@ export function computeRigPose(c: Critter, t: number): RigPose {
   }
 
   let pawRot = 0.12;
-  if (c.hover || c.sleighOverhead || c.state === "greet") {
+  if (c.state === "roll_ball") {
+    pawRot = -0.92 + Math.sin(c.walkPhase) * 0.18;
+  } else if (c.activeProp && c.activeProp.kind !== "sled") {
+    pawRot = -0.72 + Math.sin(t * 6 + c.id) * 0.1;
+  } else if (emoting) {
+    if (c.emoteKind === "stretch") pawRot = -1.15;
+    else if (c.emoteKind === "juggle") pawRot = -0.88 + Math.sin(t * 16) * 0.36;
+    else if (c.emoteKind === "dance") pawRot = -0.75 + Math.cos(t * 8.5 + c.id) * 0.35;
+    else pawRot = -0.45;
+  } else if (c.hover || c.sleighOverhead || c.state === "greet") {
     pawRot = -0.78 + Math.sin(t * 14 + c.id) * 0.38;
   } else if (breathing) {
     pawRot = -0.55 + Math.sin(t * 18) * 0.18;
@@ -92,9 +114,17 @@ export function computeRigPose(c: Critter, t: number): RigPose {
     mood = "dizzy";
   } else if (napping || c.isBlinking) {
     mood = "blink";
-  } else if (c.sleighOverhead) {
+  } else if (c.sleighOverhead || (emoting && c.emoteKind === "peek_sky")) {
     mood = "starry";
-  } else if (c.state === "greet" || c.state === "build" || c.hover || c.spinT > 0) {
+  } else if (
+    c.state === "greet" ||
+    c.state === "build" ||
+    c.state === "roll_ball" ||
+    c.activeProp !== null ||
+    (emoting && (c.emoteKind === "juggle" || c.emoteKind === "dance")) ||
+    c.hover ||
+    c.spinT > 0
+  ) {
     mood = "happy";
   }
 
@@ -571,8 +601,132 @@ export function drawChibiFace(ctx: CanvasRenderingContext2D, opts: FaceOptions):
   }
 }
 
-/** Draw warm breath mist and floating emotion bubbles (💤, ♪, ♥, !) in world coordinates. */
+/** Draw warm breath mist, active handheld/ridden props, juggle snowballs, and emotion bubbles. */
 export function drawCritterOverlays(ctx: CanvasRenderingContext2D, c: Critter, t: number): void {
+  // 1. Mini snowball tossed playfully during "juggle" emote
+  if (c.state === "emote" && c.emoteKind === "juggle") {
+    const arc = Math.abs(Math.sin(t * 8 + c.id));
+    const jx = c.x + c.dir * 10;
+    const jy = c.y - 26 - arc * 16;
+    ctx.save();
+    ctx.fillStyle = "#ffffff";
+    ctx.strokeStyle = LINE_COOL;
+    ctx.lineWidth = 1.0;
+    ctx.beginPath();
+    ctx.arc(jx, jy, 3.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // 2. Active prop accessories (sled, cocoa mug, gingerbread cookie, sparkler wand)
+  if (c.activeProp) {
+    ctx.save();
+    if (c.activeProp.kind === "sled") {
+      ctx.translate(c.x, c.y - 1);
+      ctx.scale(c.dir, 1);
+      // Curved gold runners
+      ctx.strokeStyle = "#f2c14e";
+      ctx.lineWidth = 2.0;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(-14, 1);
+      ctx.lineTo(12, 1);
+      ctx.quadraticCurveTo(17, 1, 18, -4.5);
+      ctx.stroke();
+      // Cozy red wooden sled deck
+      ctx.fillStyle = "#d93843";
+      ctx.strokeStyle = LINE_WARM;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.roundRect(-13, -4.5, 25, 3.8, 1.8);
+      ctx.fill();
+      ctx.stroke();
+    } else if (c.activeProp.kind === "cocoa") {
+      const mx = c.x + c.dir * 12;
+      const my = c.y - 16;
+      ctx.translate(mx, my);
+      // Mug handle
+      ctx.strokeStyle = LINE_WARM;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(c.dir * 4, 0, 2.6, -Math.PI * 0.5, Math.PI * 0.5, c.dir < 0);
+      ctx.stroke();
+      // Crimson ceramic mug
+      ctx.fillStyle = "#e03e4b";
+      ctx.strokeStyle = LINE_WARM;
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.roundRect(-4.2, -4, 8.4, 8.5, 2);
+      ctx.fill();
+      ctx.stroke();
+      // Marshmallow cream top
+      ctx.fillStyle = "#fff8ef";
+      ctx.beginPath();
+      ctx.ellipse(0, -4, 3.8, 1.6, 0, 0, Math.PI * 2);
+      ctx.fill();
+      // Gentle rising steam wisp
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.78)";
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      const sw = Math.sin(t * 5 + c.id) * 1.5;
+      ctx.moveTo(0, -6);
+      ctx.quadraticCurveTo(sw, -10, -sw * 0.6, -14);
+      ctx.stroke();
+    } else if (c.activeProp.kind === "cookie") {
+      const kx = c.x + c.dir * 12;
+      const ky = c.y - 16 + Math.sin(t * 10) * 1.1;
+      ctx.translate(kx, ky);
+      ctx.fillStyle = "#c97b36";
+      ctx.strokeStyle = LINE_WARM;
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      for (let i = 0; i < 10; i++) {
+        const a = (i * Math.PI) / 5 - Math.PI / 2;
+        const r = i % 2 === 0 ? 5.6 : 2.8;
+        if (i === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+        else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "#fff6e5";
+      ctx.beginPath();
+      ctx.arc(0, 0, 1.4, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (c.activeProp.kind === "sparkler") {
+      const sx = c.x + c.dir * 11;
+      const sy = c.y - 14;
+      const tx = sx + c.dir * 5;
+      const ty = sy - 13;
+      ctx.strokeStyle = "#8a684a";
+      ctx.lineWidth = 1.5;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.lineTo(tx, ty);
+      ctx.stroke();
+      // Glowing 8-ray golden sparkler tip
+      const pulse = 0.75 + 0.3 * Math.sin(t * 22 + c.id);
+      ctx.translate(tx, ty);
+      ctx.fillStyle = "rgba(255, 224, 110, 0.45)";
+      ctx.beginPath();
+      ctx.arc(0, 0, 6.5 * pulse, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "#fff5b8";
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      for (let i = 0; i < 8; i++) {
+        const a = (i * Math.PI) / 4 + t * 2.5;
+        const r = (i % 2 === 0 ? 5.5 : 3.2) * pulse;
+        ctx.moveTo(0, 0);
+        ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
   if (c.breathT > 0) {
     const u = 1 - c.breathT / 0.9;
     const alpha = Math.sin(u * Math.PI) * 0.68;

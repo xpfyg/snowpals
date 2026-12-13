@@ -1,5 +1,6 @@
 import type { Critter } from "./critters/base.ts";
 import type { CritterDirector } from "./critters/director.ts";
+import type { DraggedCardVisual, PropCardKind, PropCardManager } from "./festive/cards.ts";
 import type { GiftBox, GiftManager } from "./festive/gifts.ts";
 import type { ChristmasTree, ChristmasTreeManager } from "./festive/trees.ts";
 import type { Ball, SnowballManager } from "./snowball.ts";
@@ -7,6 +8,13 @@ import type { CursorPos } from "./types.ts";
 import type { World } from "./world.ts";
 
 type DragTarget =
+  | {
+      kind: "card";
+      slotId: number;
+      cardKind: PropCardKind;
+      x: number;
+      y: number;
+    }
   | {
       kind: "critter";
       critter: Critter;
@@ -38,6 +46,7 @@ export interface InputCallbacks {
   onGiftClick: (g: GiftBox) => void;
   onCritterTap: (c: Critter) => void;
   onTreeTap: (tr: ChristmasTree) => void;
+  onCardUse: (slotId: number, targetX: number | null, targetY: number | null) => void;
   onRollSpray?: (x: number, y: number, vx: number) => void;
 }
 
@@ -55,6 +64,7 @@ export class InputController {
   private readonly director: CritterDirector;
   private readonly trees: ChristmasTreeManager;
   private readonly gifts: GiftManager;
+  private readonly cards: PropCardManager;
   private readonly cb: InputCallbacks;
 
   constructor(
@@ -64,6 +74,7 @@ export class InputController {
     director: CritterDirector,
     trees: ChristmasTreeManager,
     gifts: GiftManager,
+    cards: PropCardManager,
     cb: InputCallbacks,
   ) {
     this.world = world;
@@ -71,6 +82,7 @@ export class InputController {
     this.director = director;
     this.trees = trees;
     this.gifts = gifts;
+    this.cards = cards;
     this.cb = cb;
 
     canvas.addEventListener("pointerdown", (e) => this.onPointerDown(e, canvas));
@@ -98,7 +110,9 @@ export class InputController {
         // ignore
       }
     }
-    if (this.drag.kind === "critter") {
+    if (this.drag.kind === "card") {
+      // nothing to restore on canvas
+    } else if (this.drag.kind === "critter") {
       this.drag.critter.state = "falling";
       this.drag.critter.vx = 0;
       this.drag.critter.vy = 0;
@@ -117,6 +131,33 @@ export class InputController {
     this.downPos = null;
     this.trail.length = 0;
     this.syncInteractive();
+  }
+
+  getDraggedCard(): DraggedCardVisual | null {
+    if (this.drag && this.drag.kind === "card") {
+      return {
+        slotId: this.drag.slotId,
+        cardKind: this.drag.cardKind,
+        x: this.drag.x,
+        y: this.drag.y,
+      };
+    }
+    return null;
+  }
+
+  forceRelease(): void {
+    this.drag = null;
+    this.downPos = null;
+    this.trail.length = 0;
+    this.snowballs.clearActiveRoll();
+    if (this.offTimer !== null) {
+      clearTimeout(this.offTimer);
+      this.offTimer = null;
+    }
+    if (this.interactive) {
+      this.interactive = false;
+      this.cb.onInteractiveChange(false);
+    }
   }
 
   isBusy(): boolean {
@@ -146,6 +187,8 @@ export class InputController {
     if (!this.cursor) return false;
     const { x, y } = this.cursor;
     return (
+      this.cards.hitTest(x, y, this.world.screenW, this.world.screenH, this.world.barRect?.y ?? null) !==
+        null ||
       this.gifts.hitTest(x, y) !== null ||
       this.director.hitTestCritter(x, y) !== null ||
       this.snowballs.hitTestBall(x, y) !== null ||
@@ -188,6 +231,28 @@ export class InputController {
     const y = e.clientY;
     const now = performance.now();
 
+    // 0. Prop Card: click to use OR drag onto a critter / snow surface!
+    const card = this.cards.hitTest(
+      x,
+      y,
+      this.world.screenW,
+      this.world.screenH,
+      this.world.barRect?.y ?? null,
+    );
+    if (card) {
+      this.drag = { kind: "card", slotId: card.id, cardKind: card.kind, x, y };
+      this.downPos = { x, y, t: now };
+      this.maxMove = 0;
+      this.trail = [{ x, y, t: now }];
+      try {
+        canvas.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+      this.syncInteractive();
+      return;
+    }
+
     // 1. Gift box: instant click-to-open!
     const gift = this.gifts.hitTest(x, y);
     if (gift) {
@@ -206,6 +271,8 @@ export class InputController {
       critter.pileId = null;
       critter.fightTargetId = null;
       critter.buildJobIdx = -1;
+      critter.rollBallId = null;
+      critter.rollBuildAfter = false;
       critter.vx = 0;
       critter.vy = 0;
       this.drag = {
@@ -302,7 +369,10 @@ export class InputController {
       this.trail.shift();
     }
 
-    if (this.drag.kind === "critter") {
+    if (this.drag.kind === "card") {
+      this.drag.x = x;
+      this.drag.y = y;
+    } else if (this.drag.kind === "critter") {
       this.drag.critter.x = x + this.drag.offsetX;
       this.drag.critter.y = y + this.drag.offsetY;
     } else if (this.drag.kind === "ball") {
@@ -333,6 +403,22 @@ export class InputController {
       const dt = Math.max(0.016, (now - oldest.t) / 1000);
       vx = Math.max(-2500, Math.min(2500, (latest.x - oldest.x) / dt));
       vy = Math.max(-2500, Math.min(2500, (latest.y - oldest.y) / dt));
+    }
+
+    if (this.drag.kind === "card") {
+      const slotId = this.drag.slotId;
+      const dropX = this.drag.x;
+      const dropY = this.drag.y;
+      this.drag = null;
+      this.downPos = null;
+      this.trail.length = 0;
+      if (isTap) {
+        this.cb.onCardUse(slotId, null, null);
+      } else {
+        this.cb.onCardUse(slotId, dropX, dropY);
+      }
+      this.syncInteractive();
+      return;
     }
 
     if (this.drag.kind === "critter") {

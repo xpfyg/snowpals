@@ -24,6 +24,7 @@ pub struct Settings {
     pub intensity: Intensity,
     pub critters: bool,
     pub festive: bool,
+    pub music: bool,
     pub autostart: bool,
 }
 
@@ -34,6 +35,7 @@ impl Default for Settings {
             intensity: Intensity::Medium,
             critters: true,
             festive: true,
+            music: true,
             autostart: false,
         }
     }

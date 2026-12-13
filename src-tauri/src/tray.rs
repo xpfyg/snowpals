@@ -21,7 +21,7 @@ pub struct AppState {
 }
 
 pub fn build_tray(app: &AppHandle, initial: &Settings) -> tauri::Result<()> {
-    let pause_label = if initial.paused { "继续" } else { "暂停" };
+    let pause_label = if initial.paused { "展示" } else { "隐藏" };
     let pause_item = MenuItem::with_id(app, "pause", pause_label, true, None::<&str>)?;
 
     let int_small = CheckMenuItem::with_id(
@@ -65,6 +65,16 @@ pub fn build_tray(app: &AppHandle, initial: &Settings) -> tauri::Result<()> {
         initial.festive,
         None::<&str>,
     )?;
+    let music_item = CheckMenuItem::with_id(
+        app,
+        "music",
+        "🎵 背景音乐",
+        true,
+        initial.music,
+        None::<&str>,
+    )?;
+    let next_track_item =
+        MenuItem::with_id(app, "next_track", "⏭ 切歌 (下一首)", true, None::<&str>)?;
 
     let summon_santa_item =
         MenuItem::with_id(app, "summon_santa", "🎁 召唤圣诞老人送礼", true, None::<&str>)?;
@@ -87,7 +97,7 @@ pub fn build_tray(app: &AppHandle, initial: &Settings) -> tauri::Result<()> {
     let sep1 = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let sep3 = PredefinedMenuItem::separator(app)?;
-    let title_item = MenuItem::with_id(app, "title", "❄︎ SnowPals v0.2.3", false, None::<&str>)?;
+    let title_item = MenuItem::with_id(app, "title", "❄︎ SnowPals v0.3.0", false, None::<&str>)?;
 
     let menu = Menu::with_items(
         app,
@@ -98,6 +108,8 @@ pub fn build_tray(app: &AppHandle, initial: &Settings) -> tauri::Result<()> {
             &intensity_sub,
             &critters_item,
             &festive_item,
+            &music_item,
+            &next_track_item,
             &sep2,
             &summon_santa_item,
             &summon_plow_item,
@@ -115,6 +127,7 @@ pub fn build_tray(app: &AppHandle, initial: &Settings) -> tauri::Result<()> {
     let l_clone = int_large.clone();
     let critters_clone = critters_item.clone();
     let festive_clone = festive_item.clone();
+    let music_clone = music_item.clone();
     let autostart_clone = autostart_item.clone();
 
     let mut builder = TrayIconBuilder::with_id("main-tray")
@@ -144,11 +157,39 @@ pub fn build_tray(app: &AppHandle, initial: &Settings) -> tauri::Result<()> {
                         let state = app.state::<AppState>();
                         let mut s = state.settings.lock().unwrap();
                         s.paused = !s.paused;
-                        let _ = pause_clone.set_text(if s.paused { "继续" } else { "暂停" });
+                        let _ = pause_clone.set_text(if s.paused { "展示" } else { "隐藏" });
                         s.clone()
                     };
                     config::save(app, &updated);
                     let _ = app.emit("settings", &updated);
+                    let is_hidden = updated.paused;
+                    let app_for_win = app.clone();
+                    let _ = app.run_on_main_thread(move || {
+                        if let Some(win) = app_for_win.get_webview_window("overlay") {
+                            if is_hidden {
+                                crate::platform::set_ignore_cursor(&win, true);
+                                let _ = win.hide();
+                            } else {
+                                let _ = win.show();
+                                crate::platform::setup_overlay(&win);
+                                crate::platform::set_ignore_cursor(&win, true);
+                            }
+                        }
+                    });
+                }
+                "music" => {
+                    let updated = {
+                        let state = app.state::<AppState>();
+                        let mut s = state.settings.lock().unwrap();
+                        s.music = !s.music;
+                        let _ = music_clone.set_checked(s.music);
+                        s.clone()
+                    };
+                    config::save(app, &updated);
+                    let _ = app.emit("settings", &updated);
+                }
+                "next_track" => {
+                    let _ = app.emit("next_track", ());
                 }
                 "int_small" | "int_medium" | "int_large" => {
                     let next = match id {

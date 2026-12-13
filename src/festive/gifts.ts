@@ -1,7 +1,9 @@
 import type { CritterDirector } from "../critters/director.ts";
+import { INITIAL_CRITTER_COUNT } from "../critters/director.ts";
 import type { FxPool } from "../fx.ts";
 import { getSprites } from "../sprites.ts";
 import type { World } from "../world.ts";
+import type { PropCardManager } from "./cards.ts";
 import type { ChristmasTreeManager } from "./trees.ts";
 
 export type GiftState = "parachute" | "fall" | "landed";
@@ -24,7 +26,7 @@ export interface GiftBox {
 interface FloatingPrize {
   x: number;
   y: number;
-  kind: number; // 0=teddy, 1=candy cane, 2=star, 3=bell
+  kind: number; // 0=teddy, 1=candy cane, 2=star, 3=bell, 4=cocoa, 5=cookie, 6=sled, 7=sparkler
   age: number;
   life: number;
 }
@@ -108,8 +110,9 @@ export class GiftManager {
 
   /**
    * Unbox a gift box!
-   * - If critters enabled and count < 12: pops out a brand-new critter!
-   * - Otherwise (full house): triggers a festive bonus (snowball cannon / firework + cheer / tree ornament)!
+   * - Always grants an interactive Prop Card into `cards` (when provided).
+   * - Spawns a new critter friend below cap (guaranteed below INITIAL_CRITTER_COUNT, mixed with double-prop drops up to MAX_CRITTER_COUNT),
+   *   and triggers festive bonuses + extra prop cards at full house!
    */
   openGift(
     g: GiftBox,
@@ -118,27 +121,36 @@ export class GiftManager {
     trees: ChristmasTreeManager,
     fx: FxPool,
     crittersEnabled: boolean,
+    cards?: PropCardManager,
   ): "critter" | "bonus" {
     const idx = this.gifts.findIndex((o) => o.id === g.id);
     if (idx !== -1) this.gifts.splice(idx, 1);
 
     fx.spawnFirework(g.x, g.y - 8, 16);
     fx.spawnHearts(g.x, g.y - 12, 3);
+    cards?.grantCard(undefined, g.x, g.y - 10);
 
     if (crittersEnabled) {
-      const spawned = director.spawnUnboxedCritter(g.x, g.y, g.pileId, fx);
-      if (spawned) {
-        return "critter";
+      const belowBase = director.critters.length < INITIAL_CRITTER_COUNT;
+      if (belowBase || Math.random() < 0.55) {
+        const spawned = director.spawnUnboxedCritter(g.x, g.y, g.pileId, fx);
+        if (spawned) {
+          return "critter";
+        }
       }
     }
 
-    // Full house (12 critters) or critters disabled -> fun festive bonus!
+    // Extra festive prop prize + optional 2nd prop card!
+    if (cards && Math.random() < 0.5) {
+      cards.grantCard(undefined, g.x + 12, g.y - 14);
+    }
+
     this.prizes.push({
       x: g.x,
       y: g.y - 6,
-      kind: Math.floor(Math.random() * 4),
+      kind: Math.floor(Math.random() * 8),
       age: 0,
-      life: 1.25,
+      life: 1.35,
     });
 
     const roll = this.bonusCounter++ % 3;
@@ -170,6 +182,7 @@ export class GiftManager {
     trees: ChristmasTreeManager,
     fx: FxPool,
     crittersEnabled: boolean,
+    cards?: PropCardManager,
   ): void {
     // Update floating prizes
     for (let i = this.prizes.length - 1; i >= 0; i--) {
@@ -248,8 +261,8 @@ export class GiftManager {
       g.y = pile.surfaceY(g.x) - HALF_H + 1;
       g.landedAge += dt;
 
-      // After 4.5s on a pile, a nearby critter excitedly runs over and opens it!
-      if (g.landedAge > 4.5 && crittersEnabled) {
+      // After 9.0s on a pile, a nearby critter excitedly runs over and opens it!
+      if (g.landedAge > 9.0 && crittersEnabled) {
         const helper = director.critters.find(
           (c) =>
             (c.state === "idle" || c.state === "stroll") &&
@@ -260,7 +273,7 @@ export class GiftManager {
           const dx = g.x - helper.x;
           if (Math.abs(dx) < 20) {
             helper.squash = -0.22;
-            this.openGift(g, world, director, trees, fx, crittersEnabled);
+            this.openGift(g, world, director, trees, fx, crittersEnabled, cards);
             continue;
           } else {
             helper.state = "stroll";
@@ -337,7 +350,7 @@ function drawFloatingPrize(ctx: CanvasRenderingContext2D, pr: FloatingPrize, t: 
   ctx.arc(0, 0, 12, 0, Math.PI * 2);
   ctx.fill();
 
-  const k = pr.kind % 4;
+  const k = pr.kind % 8;
   if (k === 0) {
     // Mini Teddy Bear
     ctx.fillStyle = "#9e6234";
@@ -380,7 +393,7 @@ function drawFloatingPrize(ctx: CanvasRenderingContext2D, pr: FloatingPrize, t: 
     }
     ctx.closePath();
     ctx.fill();
-  } else {
+  } else if (k === 3) {
     // Golden Christmas Bell
     ctx.fillStyle = "#ffd13b";
     ctx.beginPath();
@@ -392,6 +405,51 @@ function drawFloatingPrize(ctx: CanvasRenderingContext2D, pr: FloatingPrize, t: 
     ctx.fillStyle = "#e63946";
     ctx.beginPath();
     ctx.arc(0, 5.5, 2, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (k === 4) {
+    // Hot Cocoa Mug
+    ctx.fillStyle = "#e03e4b";
+    ctx.beginPath();
+    ctx.roundRect(-5.5, -4, 11, 10, 2.5);
+    ctx.fill();
+    ctx.fillStyle = "#fff8ef";
+    ctx.beginPath();
+    ctx.ellipse(0, -4, 5, 2, 0, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (k === 5) {
+    // Gingerbread Star Cookie
+    ctx.fillStyle = "#c97b36";
+    ctx.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const a = (i * Math.PI) / 5 - Math.PI / 2;
+      const r = i % 2 === 0 ? 7.5 : 3.6;
+      if (i === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+      else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+    }
+    ctx.closePath();
+    ctx.fill();
+  } else if (k === 6) {
+    // Mini Red Sled
+    ctx.strokeStyle = "#f2c14e";
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(-8, 4);
+    ctx.lineTo(6, 4);
+    ctx.quadraticCurveTo(9, 4, 9, 0);
+    ctx.stroke();
+    ctx.fillStyle = "#d93843";
+    ctx.fillRect(-7, -1, 13, 3.2);
+  } else {
+    // Golden Sparkler Wand
+    ctx.strokeStyle = "#8a684a";
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(-5, 7);
+    ctx.lineTo(2, -2);
+    ctx.stroke();
+    ctx.fillStyle = "#ffe066";
+    ctx.beginPath();
+    ctx.arc(2, -2, 4, 0, Math.PI * 2);
     ctx.fill();
   }
 

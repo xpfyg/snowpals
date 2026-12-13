@@ -118,4 +118,30 @@ describe("CritterDirector", () => {
     }
     assert.equal(dir.critters[0].pileId, "ground");
   });
+
+  it("critter autonomously rolls a growing snowball and can build a snowman solo", () => {
+    const world = new World(1200, 800);
+    world.applySurfaces(
+      { windows: [], bar: { id: 1, x: 200, y: 730, w: 800, h: 65 }, fullscreen: false },
+      1200,
+      800,
+    );
+    const bar = world.pileAt("bar")!;
+    for (let x = 240; x <= 900; x += 4) bar.add(x, 6);
+
+    const dir = new CritterDirector();
+    const snowballs = new SnowballManager();
+    const fx = new FxPool();
+    const critter = createCritter(1, "puppy", 350, bar.surfaceY(350), "bar");
+    dir.critters.push(critter);
+
+    assert.equal(dir.startAutonomousRoll(critter, world, snowballs, true), true);
+    assert.equal(critter.state, "roll_ball");
+    assert.equal(snowballs.balls.length, 1);
+
+    for (let i = 0; i < 480; i++) {
+      dir.step(1 / 60, i / 60, world, snowballs, fx, null);
+    }
+    assert.equal(snowballs.snowmen.length, 1);
+  });
 });

@@ -84,9 +84,11 @@ pub fn run() {
             let _ = win.set_focusable(false);
             let _ = win.set_ignore_cursor_events(true);
             platform::setup_overlay(&win);
-            let _ = win.show();
-            platform::setup_overlay(&win);
-            platform::set_ignore_cursor(&win, true);
+            if !initial.paused {
+                let _ = win.show();
+                platform::setup_overlay(&win);
+                platform::set_ignore_cursor(&win, true);
+            }
 
             let debug = is_debug();
             if debug {
@@ -110,6 +112,10 @@ pub fn run() {
                 let mut last_topmost = Instant::now();
                 let mut first_emit = true;
                 loop {
+                    if app_surfaces.state::<AppState>().settings.lock().unwrap().paused {
+                        std::thread::sleep(Duration::from_millis(400));
+                        continue;
+                    }
                     if platform::is_display_asleep() {
                         let asleep = platform::Surfaces {
                             windows: Vec::new(),
@@ -185,6 +191,10 @@ pub fn run() {
             std::thread::spawn(move || {
                 let mut last: Option<platform::CursorPos> = None;
                 loop {
+                    if app_cursor.state::<AppState>().settings.lock().unwrap().paused {
+                        std::thread::sleep(Duration::from_millis(400));
+                        continue;
+                    }
                     if platform::is_display_asleep() {
                         std::thread::sleep(Duration::from_millis(1000));
                         continue;

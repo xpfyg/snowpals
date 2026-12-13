@@ -22,6 +22,8 @@ export type CritterState =
   | "idle"
   | "stroll"
   | "special"
+  | "roll_ball"
+  | "emote"
   | "stockpile"
   | "fight"
   | "hit"
@@ -30,6 +32,9 @@ export type CritterState =
   | "ladder"
   | "dragged"
   | "falling";
+
+export type CritterPropKind = "cocoa" | "cookie" | "sled" | "sparkler";
+export type CritterEmoteKind = "stretch" | "peek_sky" | "juggle" | "dance";
 
 export interface LadderClimb {
   startX: number;
@@ -94,6 +99,12 @@ export interface Critter {
   fightCooldown: number;
   retaliateT: number;
   buildJobIdx: number;
+  rollBallId: number | null;
+  rollGoalR: number;
+  rollBuildAfter: boolean;
+  emoteKind: CritterEmoteKind;
+  emoteCooldown: number;
+  activeProp: { kind: CritterPropKind; timer: number } | null;
 }
 
 export const ALL_CRITTER_KINDS: readonly CritterKind[] = [
@@ -173,10 +184,16 @@ export function createCritter(
     fightCooldown: 0,
     retaliateT: 0,
     buildJobIdx: -1,
+    rollBallId: null,
+    rollGoalR: 13,
+    rollBuildAfter: false,
+    emoteKind: "stretch",
+    emoteCooldown: 12 + Math.random() * 16,
+    activeProp: null,
   };
 }
 
-export function enterIdle(c: Critter, minT = 0.9, maxT = 2.4): void {
+export function enterIdle(c: Critter, minT = 1.6, maxT = 3.8): void {
   c.state = "idle";
   c.stateT = minT + Math.random() * (maxT - minT);
   c.idleMode = "none";
@@ -188,6 +205,8 @@ export function enterIdle(c: Critter, minT = 0.9, maxT = 2.4): void {
   c.fightTargetId = null;
   c.fightThrowsLeft = 0;
   c.buildJobIdx = -1;
+  c.rollBallId = null;
+  c.rollBuildAfter = false;
   c.special.burrowed = false;
   c.special.spinAngle = 0;
 }
@@ -243,6 +262,17 @@ export function stepCritterPhysics(
   if (c.spinT > 0) c.spinT = Math.max(0, c.spinT - dt);
   if (c.ladderCooldown > 0) c.ladderCooldown = Math.max(0, c.ladderCooldown - dt);
   if (c.breathT > 0) c.breathT = Math.max(0, c.breathT - dt);
+  if (c.emoteCooldown > 0) c.emoteCooldown = Math.max(0, c.emoteCooldown - dt);
+  if (c.activeProp) {
+    c.activeProp.timer -= dt;
+    if (c.activeProp.timer <= 0) {
+      c.activeProp = null;
+    } else if (c.activeProp.kind === "sparkler" && Math.random() < dt * 7) {
+      fx.spawnSparkles(c.x + c.dir * 14, c.y - 26, 1);
+    } else if (c.activeProp.kind === "cocoa" && Math.random() < dt * 2.2) {
+      c.breathT = 0.85;
+    }
+  }
   if (c.bubble) {
     c.bubble.age += dt;
     if (c.bubble.age >= c.bubble.life) c.bubble = null;
@@ -376,6 +406,30 @@ export function stepCritterPhysics(
     c.y = pile.surfaceY(c.x);
   }
 
+  // Active mini-sled prop: zoom happily along the snow pile!
+  if (c.activeProp?.kind === "sled" && c.state !== "hit") {
+    const sledStep = 96 * dt;
+    c.x += c.dir * sledStep;
+    c.walkPhase += dt * 14;
+    const minX = pile.x + 18;
+    const maxX = pile.x + pile.w - 18;
+    if (c.x < minX) {
+      c.x = minX;
+      c.dir = 1;
+    } else if (c.x > maxX) {
+      c.x = maxX;
+      c.dir = -1;
+    } else if (pile.isOccludedAt(c.x + c.dir * 8)) {
+      c.dir = c.dir === 1 ? -1 : 1;
+    }
+    c.y = pile.surfaceY(c.x);
+    if (Math.random() < dt * 9) {
+      pile.dent(c.x, 0.9);
+      fx.spawnSnowPuff(c.x - c.dir * 9, c.y - 2, 2, 55);
+    }
+    return;
+  }
+
   if (c.state === "hit") {
     c.stateT -= dt;
     c.walkPhase += dt * 16;
@@ -399,7 +453,9 @@ export function stepCritterPhysics(
     c.state === "stockpile" ||
     c.state === "fight" ||
     c.state === "build" ||
-    c.state === "special"
+    c.state === "special" ||
+    c.state === "roll_ball" ||
+    c.state === "emote"
   ) {
     return;
   }
@@ -437,11 +493,22 @@ export function stepCritterPhysics(
     if (c.stateT <= 0) {
       c.idleMode = "none";
       const r = Math.random();
-      if (r < 0.28 && onStartSpecial(c)) {
+      if (c.emoteCooldown <= 0 && r < 0.2) {
+        const kinds: readonly CritterEmoteKind[] = ["stretch", "peek_sky", "juggle", "dance"];
+        c.state = "emote";
+        c.emoteKind = kinds[Math.floor(Math.random() * kinds.length)];
+        c.stateT = 2.0 + Math.random() * 0.9;
+        c.emoteCooldown = 20 + Math.random() * 16;
+        if (c.emoteKind === "dance") {
+          c.bubble = { kind: "note", age: 0, life: 1.6 };
+        }
+        return;
+      }
+      if (r < 0.34 && onStartSpecial(c)) {
         return;
       }
       c.state = "stroll";
-      c.stateT = 2.0 + Math.random() * 3.5;
+      c.stateT = 2.4 + Math.random() * 3.8;
       if (Math.random() < 0.14) {
         c.bubble = { kind: "note", age: 0, life: 1.1 };
       }

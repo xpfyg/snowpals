@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { HolidayAudioController } from "./audio.ts";
 import { CritterDirector } from "./critters/director.ts";
+import { PropCardManager } from "./festive/cards.ts";
 import { GiftManager } from "./festive/gifts.ts";
 import { SnowplowManager } from "./festive/plow.ts";
 import { SkyEventsManager } from "./festive/sleigh.ts";
@@ -36,15 +38,18 @@ const snowballs = new SnowballManager();
 const director = new CritterDirector();
 const trees = new ChristmasTreeManager();
 const gifts = new GiftManager();
+const cards = new PropCardManager();
 const sky = new SkyEventsManager();
 const plows = new SnowplowManager();
 const fx = new FxPool();
+const bgm = new HolidayAudioController();
 
 let settings: Settings = {
   paused: false,
   intensity: "medium",
   critters: true,
   festive: true,
+  music: true,
   autostart: false,
 };
 
@@ -73,18 +78,24 @@ const emitRollSpray = (x: number, y: number, vx: number): void => {
   ]);
 };
 
-const input = new InputController(canvas, world, snowballs, director, trees, gifts, {
+const input = new InputController(canvas, world, snowballs, director, trees, gifts, cards, {
   onInteractiveChange: (on) => {
     void invoke("set_interactive", { on });
   },
   onGiftClick: (g) => {
-    gifts.openGift(g, world, director, trees, fx, settings.critters);
+    gifts.openGift(g, world, director, trees, fx, settings.critters, cards);
+    bgm.playChime("gift");
   },
   onCritterTap: (c) => {
     director.handleTap(c, simTime, fx);
   },
   onTreeTap: (tr) => {
     trees.handleTap(tr, simTime, fx, treeDropCb);
+  },
+  onCardUse: (slotId, targetX, targetY) => {
+    if (cards.useCard(slotId, targetX, targetY, world, director, snowballs, fx)) {
+      bgm.playChime("card");
+    }
   },
   onRollSpray: emitRollSpray,
 });
@@ -93,10 +104,13 @@ function applySettings(next: Settings): void {
   settings = next;
   snow.setIntensity(settings.intensity, screenW, screenH);
   trees.setEnabled(settings.festive, world);
+  cards.setEnabled(settings.festive);
   sky.setEnabled(settings.festive);
   plows.setEnabled(settings.festive);
   director.ensureSpawned(world, settings.critters);
+  bgm.sync(settings.music, settings.paused || world.fullscreen);
   if (settings.paused) {
+    input.forceRelease();
     stopLoop();
     ctx.clearRect(0, 0, screenW, screenH);
   } else {
@@ -106,6 +120,7 @@ function applySettings(next: Settings): void {
 
 function handleSurfaces(payload: Surfaces): void {
   const res = world.applySurfaces(payload, screenW, screenH);
+  bgm.sync(settings.music, settings.paused || world.fullscreen);
   if (res.shakenFlakes.length > 0) {
     fx.addDroppedFlakes(res.shakenFlakes);
   }
@@ -135,7 +150,8 @@ function stepFixed(dt: number): void {
   sky.step(dt, world, gifts, fx);
   director.ensureSpawned(world, settings.critters);
   director.step(dt, simTime, world, snowballs, fx, input.cursor, sky.sleigh !== null);
-  gifts.step(dt, simTime, world, director, trees, fx, settings.critters);
+  gifts.step(dt, simTime, world, director, trees, fx, settings.critters, cards);
+  cards.step(dt, input.cursor, screenW, screenH, world.barRect?.y ?? null);
   plows.step(dt, world, snowballs, director, fx);
   fx.step(dt);
 }
@@ -189,6 +205,7 @@ function render(): void {
   plows.draw(ctx, simTime);
   snow.draw(ctx);
   fx.draw(ctx);
+  cards.draw(ctx, simTime, screenW, screenH, world.barRect?.y ?? null, input.getDraggedCard());
 }
 
 function frame(now: number): void {
@@ -262,6 +279,11 @@ async function boot(): Promise<void> {
 
   await listen("summon_santa", () => {
     sky.summonSanta(world);
+    bgm.playChime("santa");
+  });
+
+  await listen("next_track", () => {
+    bgm.nextTrack();
   });
 
   await listen("summon_plow", () => {

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createCritter } from "../src/critters/base.ts";
 import { CritterDirector, MAX_CRITTER_COUNT } from "../src/critters/director.ts";
+import { PropCardManager } from "../src/festive/cards.ts";
 import { GiftManager } from "../src/festive/gifts.ts";
 import { SnowplowManager } from "../src/festive/plow.ts";
 import { ChristmasTreeManager } from "../src/festive/trees.ts";
@@ -120,5 +121,47 @@ describe("Festive modules", () => {
     // Ground is fully occluded behind the full-width taskbar -> only 1 plow on bar!
     assert.equal(plows.plows.length, 1);
     assert.equal(plows.plows[0].pileId, "bar");
+  });
+
+  it("PropCardManager grants cards from gifts and activates interactive props", () => {
+    const world = new World(1200, 800);
+    world.applySurfaces(
+      { windows: [], bar: { id: 1, x: 200, y: 730, w: 800, h: 65 }, fullscreen: false },
+      1200,
+      800,
+    );
+    const dir = new CritterDirector();
+    const trees = new ChristmasTreeManager();
+    const snowballs = new SnowballManager();
+    const gifts = new GiftManager();
+    const cards = new PropCardManager();
+    const fx = new FxPool();
+
+    cards.setEnabled(true);
+    assert.equal(cards.slots.length, 2);
+
+    const critter = createCritter(1, "tuxcat", 500, 730, "bar");
+    dir.critters.push(critter);
+
+    // Use starter cocoa card on critter
+    const cocoaSlot = cards.slots.find((s) => s.kind === "cocoa")!;
+    assert.equal(cards.useCard(cocoaSlot.id, 500, 720, world, dir, snowballs, fx), true);
+    assert.equal(critter.activeProp?.kind, "cocoa");
+
+    // Grant & use snowman card
+    cards.grantCard("snowman");
+    const smSlot = cards.slots.find((s) => s.kind === "snowman")!;
+    assert.equal(cards.useCard(smSlot.id, 460, 725, world, dir, snowballs, fx), true);
+    assert.equal(snowballs.snowmen.length, 1);
+
+    // Opening a gift launches a flying card into the hand
+    const g = gifts.spawnParachuteGift(520, 700, 0);
+    gifts.openGift(g, world, dir, trees, fx, true, cards);
+    assert.ok(cards.flying.length >= 1);
+    for (let i = 0; i < 45; i++) {
+      cards.step(1 / 60, null, 1200, 800, 730);
+    }
+    assert.equal(cards.flying.length, 0);
+    assert.ok(cards.slots.length >= 2);
   });
 });
