@@ -49,6 +49,7 @@ let settings: Settings = {
   intensity: "medium",
   critters: true,
   festive: true,
+  prop_cards: false,
   music: true,
   autostart: false,
 };
@@ -83,7 +84,7 @@ const input = new InputController(canvas, world, snowballs, director, trees, gif
     void invoke("set_interactive", { on });
   },
   onGiftClick: (g) => {
-    gifts.openGift(g, world, director, trees, fx, settings.critters, cards);
+    gifts.openGift(g, world, director, trees, fx, settings.critters, cards, snowballs, null);
     bgm.playChime("gift");
   },
   onCritterTap: (c) => {
@@ -104,7 +105,7 @@ function applySettings(next: Settings): void {
   settings = next;
   snow.setIntensity(settings.intensity, screenW, screenH);
   trees.setEnabled(settings.festive, world);
-  cards.setEnabled(settings.festive);
+  cards.setEnabled(settings.festive && settings.prop_cards);
   sky.setEnabled(settings.festive);
   plows.setEnabled(settings.festive);
   director.ensureSpawned(world, settings.critters);
@@ -150,7 +151,7 @@ function stepFixed(dt: number): void {
   sky.step(dt, world, gifts, fx);
   director.ensureSpawned(world, settings.critters);
   director.step(dt, simTime, world, snowballs, fx, input.cursor, sky.sleigh !== null);
-  gifts.step(dt, simTime, world, director, trees, fx, settings.critters, cards);
+  gifts.step(dt, simTime, world, director, trees, fx, settings.critters, cards, snowballs);
   cards.step(dt, input.cursor, screenW, screenH, world.barRect?.y ?? null);
   plows.step(dt, world, snowballs, director, fx);
   fx.step(dt);

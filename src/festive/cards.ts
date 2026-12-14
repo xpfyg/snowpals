@@ -76,7 +76,7 @@ const LINE_WARM = "#452f36";
 export class PropCardManager {
   slots: PropCardSlot[] = [];
   flying: FlyingCard[] = [];
-  enabled = true;
+  enabled = false;
   private nextId = 1;
   private seeded = false;
 
@@ -86,7 +86,11 @@ export class PropCardManager {
 
   setEnabled(on: boolean): void {
     this.enabled = on;
-    if (on && !this.seeded) {
+    if (!on) {
+      this.flying.length = 0;
+      return;
+    }
+    if (!this.seeded) {
       this.seeded = true;
       this.addToHand("cocoa");
       this.addToHand("sled");
@@ -203,6 +207,117 @@ export class PropCardManager {
     return best;
   }
 
+  /**
+   * Execute a prop effect directly (used both by interactive Prop Cards and directly when prop_cards is OFF).
+   */
+  private applyPropKind(
+    kind: PropCardKind,
+    preferredCritter: Critter | null,
+    targetX: number | null,
+    targetY: number | null,
+    world: World,
+    director: CritterDirector,
+    snowballs: SnowballManager,
+    fx: FxPool,
+  ): void {
+    const explicitTarget = targetX !== null && targetY !== null;
+    const defaultPile = world.pileAt("bar") ?? world.pileAt("ground");
+    const tx = targetX ?? (defaultPile ? defaultPile.x + defaultPile.w * 0.5 : world.screenW * 0.5);
+    const ty = targetY ?? (defaultPile ? defaultPile.y - 14 : world.screenH - 40);
+
+    const surfaceHit = world.surfaceBelow(tx, Math.max(0, ty - 28));
+    const pile = surfaceHit?.pile ?? defaultPile;
+    const clampedX = pile
+      ? Math.max(pile.x + 24, Math.min(pile.x + pile.w - 24, tx))
+      : Math.max(24, Math.min(world.screenW - 24, tx));
+    const surfaceY = pile ? pile.surfaceY(clampedX) : ty;
+
+    if (kind === "cocoa" || kind === "cookie" || kind === "sparkler") {
+      const dur = kind === "cookie" ? 6.0 : 6.5;
+      const primary = preferredCritter ?? this.pickTargetCritter(director, tx, ty, explicitTarget);
+      if (primary) {
+        director.givePropToCritter(primary, kind, dur, fx);
+        const buddy = director.critters.find(
+          (o) =>
+            o.id !== primary.id &&
+            o.state !== "dragged" &&
+            Math.hypot(o.x - primary.x, o.y - primary.y) < 160,
+        );
+        if (buddy) {
+          director.givePropToCritter(buddy, kind, dur, fx);
+        }
+      } else {
+        fx.spawnHearts(clampedX, surfaceY - 24, 4);
+        fx.spawnSparkles(clampedX, surfaceY - 18, 6);
+      }
+      return;
+    }
+
+    if (kind === "sled") {
+      const primary = preferredCritter ?? this.pickTargetCritter(director, tx, ty, explicitTarget);
+      if (primary) {
+        director.givePropToCritter(primary, "sled", 5.2, fx);
+      } else {
+        fx.spawnSnowPuff(clampedX, surfaceY - 8, 10, 110);
+      }
+      return;
+    }
+
+    if (kind === "cannon") {
+      const dir: 1 | -1 = clampedX < world.screenW * 0.5 ? 1 : -1;
+      director.spawnCannon(clampedX, surfaceY, pile?.id ?? null, dir, world, fx);
+      fx.spawnSparkles(clampedX, surfaceY - 20, 6);
+      return;
+    }
+
+    if (kind === "snowman") {
+      if (pile) {
+        snowballs.addBuiltSnowman(clampedX, pile.id, world, [15, 11, 7.5]);
+      }
+      fx.spawnAuroraRing(clampedX, surfaceY - 24);
+      fx.spawnHearts(clampedX, surfaceY - 38, 4);
+      director.cheerJumpAll(fx);
+      return;
+    }
+
+    if (kind === "firework") {
+      const fy = Math.max(90, surfaceY - 70);
+      fx.spawnAuroraRing(clampedX, fy);
+      fx.spawnFirework(Math.max(60, clampedX - 55), fy - 18, 22);
+      fx.spawnFirework(Math.min(world.screenW - 60, clampedX + 55), fy - 14, 22);
+      director.cheerJumpAll(fx);
+      return;
+    }
+
+    // "giant_ball": drop a plush giant r=21 snowball softly onto the target spot
+    const spawnY = Math.max(42, surfaceY - 48);
+    const ball = snowballs.spawnBall(clampedX, spawnY, 21, null, "fall");
+    ball.dropStartY = spawnY;
+    fx.spawnSnowPuff(clampedX, spawnY, 8, 80);
+    fx.spawnSparkles(clampedX, spawnY - 10, 5);
+  }
+
+  /** Trigger a festive prop interaction directly (used when prop_cards mode is OFF). */
+  triggerDirectInteraction(
+    opener: Critter | null,
+    gx: number,
+    gy: number,
+    world: World,
+    director: CritterDirector,
+    snowballs: SnowballManager,
+    fx: FxPool,
+  ): PropCardKind {
+    const allowed = ALL_PROP_CARD_KINDS.filter((k) => {
+      if (k === "snowman" && !snowballs.canCritterBuildSnowman()) return false;
+      if (k === "giant_ball" && !snowballs.canCritterSpawnBall()) return false;
+      return true;
+    });
+    const pool = allowed.length > 0 ? allowed : (["cocoa", "sled", "sparkler", "cookie", "firework"] as const);
+    const picked = pool[Math.floor(Math.random() * pool.length)];
+    this.applyPropKind(picked, opener, gx, gy, world, director, snowballs, fx);
+    return picked;
+  }
+
   useCard(
     slotId: number,
     targetX: number | null,
@@ -221,81 +336,7 @@ export class PropCardManager {
       this.slots.splice(idx, 1);
     }
 
-    const explicitTarget = targetX !== null && targetY !== null;
-    const defaultPile = world.pileAt("bar") ?? world.pileAt("ground");
-    const tx = targetX ?? (defaultPile ? defaultPile.x + defaultPile.w * 0.5 : world.screenW * 0.5);
-    const ty = targetY ?? (defaultPile ? defaultPile.y - 14 : world.screenH - 40);
-
-    const surfaceHit = world.surfaceBelow(tx, Math.max(0, ty - 28));
-    const pile = surfaceHit?.pile ?? defaultPile;
-    const clampedX = pile
-      ? Math.max(pile.x + 24, Math.min(pile.x + pile.w - 24, tx))
-      : Math.max(24, Math.min(world.screenW - 24, tx));
-    const surfaceY = pile ? pile.surfaceY(clampedX) : ty;
-
-    if (kind === "cocoa" || kind === "cookie" || kind === "sparkler") {
-      const dur = kind === "cookie" ? 6.0 : 6.5;
-      const primary = this.pickTargetCritter(director, tx, ty, explicitTarget);
-      if (primary) {
-        director.givePropToCritter(primary, kind, dur, fx);
-        const buddy = director.critters.find(
-          (o) =>
-            o.id !== primary.id &&
-            o.state !== "dragged" &&
-            Math.hypot(o.x - primary.x, o.y - primary.y) < 160,
-        );
-        if (buddy) {
-          director.givePropToCritter(buddy, kind, dur, fx);
-        }
-      } else {
-        fx.spawnHearts(clampedX, surfaceY - 24, 4);
-        fx.spawnSparkles(clampedX, surfaceY - 18, 6);
-      }
-      return true;
-    }
-
-    if (kind === "sled") {
-      const primary = this.pickTargetCritter(director, tx, ty, explicitTarget);
-      if (primary) {
-        director.givePropToCritter(primary, "sled", 5.2, fx);
-      } else {
-        fx.spawnSnowPuff(clampedX, surfaceY - 8, 10, 110);
-      }
-      return true;
-    }
-
-    if (kind === "cannon") {
-      const dir: 1 | -1 = clampedX < world.screenW * 0.5 ? 1 : -1;
-      director.spawnCannon(clampedX, surfaceY, pile?.id ?? null, dir, world, fx);
-      fx.spawnSparkles(clampedX, surfaceY - 20, 6);
-      return true;
-    }
-
-    if (kind === "snowman") {
-      if (pile) {
-        snowballs.addBuiltSnowman(clampedX, pile.id, world, [15, 11, 7.5]);
-      }
-      fx.spawnAuroraRing(clampedX, surfaceY - 24);
-      fx.spawnHearts(clampedX, surfaceY - 38, 4);
-      director.cheerJumpAll(fx);
-      return true;
-    }
-
-    if (kind === "firework") {
-      const fy = Math.max(90, surfaceY - 70);
-      fx.spawnAuroraRing(clampedX, fy);
-      fx.spawnFirework(Math.max(60, clampedX - 55), fy - 18, 22);
-      fx.spawnFirework(Math.min(world.screenW - 60, clampedX + 55), fy - 14, 22);
-      director.cheerJumpAll(fx);
-      return true;
-    }
-
-    // "giant_ball": drop a plush giant r=21 snowball softly onto the target spot
-    const spawnY = Math.max(42, surfaceY - 48);
-    const ball = snowballs.spawnBall(clampedX, spawnY, 21, null, "fall");
-    ball.dropStartY = spawnY;
-    fx.spawnSnowPuff(clampedX, spawnY, 8, 80);
-    fx.spawnSparkles(clampedX, spawnY - 10, 5);
+    this.applyPropKind(kind, null, targetX, targetY, world, director, snowballs, fx);
     return true;
   }
 

@@ -45,7 +45,7 @@ export function stepShibaSpecial(
   }
 
   if (c.stateT <= 0) {
-    if (snowballs.balls.length < 16) {
+    if (snowballs.canCritterSpawnBall()) {
       const bx = Math.max(pile.x + 12, Math.min(pile.x + pile.w - 12, c.x - c.dir * 14));
       const b = snowballs.spawnBall(bx, pile.surfaceY(bx) - 7 + 1.5, 7, pile.id, "rest");
       b.vx = -c.dir * 95;

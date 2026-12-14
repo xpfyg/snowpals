@@ -17,6 +17,8 @@ export interface Ball {
   dropStartY: number;
   stackedOnId: number | null;
   pushHold: number;
+  age: number;
+  melting: boolean;
 }
 
 export interface Snowman {
@@ -25,10 +27,13 @@ export interface Snowman {
   y: number; // bottom contact y
   pileId: string | null;
   radii: [number, number, number]; // [bottom, mid, head] descending
-  state: "rest" | "fall";
+  state: "rest" | "fall" | "topple";
   vx: number;
   vy: number;
   dropStartY: number;
+  age: number;
+  toppleAngle: number;
+  toppleDir: 1 | -1;
 }
 
 export interface SnowballCallbacks {
@@ -36,6 +41,9 @@ export interface SnowballCallbacks {
   onSnowmanBuilt?: (x: number, y: number) => void;
   onRollSpray?: (x: number, y: number, vx: number) => void;
 }
+
+export const MAX_CRITTER_BALLS = 3;
+export const MAX_SNOWMEN = 2;
 
 const GRAVITY = 1400;
 const MIN_BALL_R = 4.5;
@@ -49,6 +57,8 @@ export class SnowballManager {
   balls: Ball[] = [];
   snowmen: Snowman[] = [];
   activeBallId: number | null = null;
+  ballCycleMelting = false;
+  snowmanCycleClearing = false;
   private nextId = 1;
   private spawnCooldown = 0;
   private rollSprayCarry = 0;
@@ -57,7 +67,36 @@ export class SnowballManager {
     this.balls.length = 0;
     this.snowmen.length = 0;
     this.activeBallId = null;
+    this.ballCycleMelting = false;
+    this.snowmanCycleClearing = false;
     this.rollSprayCarry = 0;
+  }
+
+  restingUnstackedBallCount(): number {
+    let n = 0;
+    for (const b of this.balls) {
+      if (b.state === "rest" && b.stackedOnId === null && !this.hasChildStacked(b.id)) {
+        n++;
+      }
+    }
+    return n;
+  }
+
+  canCritterSpawnBall(): boolean {
+    return !this.ballCycleMelting && this.balls.length < MAX_CRITTER_BALLS;
+  }
+
+  canCritterBuildSnowman(): boolean {
+    return !this.snowmanCycleClearing && this.snowmen.length < MAX_SNOWMEN;
+  }
+
+  toppleSnowman(id: number, dir: 1 | -1 = 1): boolean {
+    const sm = this.snowmen.find((s) => s.id === id && s.state === "rest");
+    if (!sm) return false;
+    sm.state = "topple";
+    sm.toppleDir = dir;
+    sm.toppleAngle = 0;
+    return true;
   }
 
   isActivelyRolling(): boolean {
@@ -88,6 +127,8 @@ export class SnowballManager {
       dropStartY: y,
       stackedOnId: null,
       pushHold: 0,
+      age: 0,
+      melting: false,
     };
     this.balls.push(b);
     return b;
@@ -106,8 +147,17 @@ export class SnowballManager {
       vx: 0,
       vy: 0,
       dropStartY: pile.surfaceY(x),
+      age: 0,
+      toppleAngle: 0,
+      toppleDir: 1,
     };
     this.snowmen.push(sm);
+    if (this.snowmen.length >= MAX_SNOWMEN) {
+      this.snowmanCycleClearing = true;
+    }
+    if (this.snowmen.length > MAX_SNOWMEN + 1) {
+      this.toppleSnowman(this.snowmen[0].id, 1);
+    }
     return sm;
   }
 
@@ -370,6 +420,8 @@ export class SnowballManager {
 
     if (!b) return;
     this.activeBallId = b.id;
+    b.age = 0;
+    b.melting = false;
 
     // Mass-scaled follow: light tiny balls respond crisply; giant snowballs feel weighty & plush
     const follow = Math.max(0.64, Math.min(0.92, 0.92 - (b.r - MIN_BALL_R) * 0.013));
@@ -419,6 +471,10 @@ export class SnowballManager {
   step(dt: number, world: World, cb: SnowballCallbacks = {}): void {
     if (this.spawnCooldown > 0) this.spawnCooldown = Math.max(0, this.spawnCooldown - dt);
 
+    if (this.restingUnstackedBallCount() >= MAX_CRITTER_BALLS) {
+      this.ballCycleMelting = true;
+    }
+
     const toRemove = new Set<number>();
 
     for (const b of this.balls) {
@@ -427,6 +483,8 @@ export class SnowballManager {
       if (b.state === "drag") {
         b.stackedOnId = null;
         b.pileId = null;
+        b.age = 0;
+        b.melting = false;
         continue;
       }
 
@@ -491,6 +549,23 @@ export class SnowballManager {
           b.dropStartY = b.y;
           if (this.activeBallId === b.id) this.activeBallId = null;
         } else {
+          // Resting unstacked snowball aging & melting cycle
+          if (this.hasChildStacked(b.id) || this.activeBallId === b.id || b.pushHold > 0 || Math.abs(b.vx) > 3) {
+            b.age = 0;
+            b.melting = false;
+          } else {
+            b.age += dt;
+            const meltDelay = this.ballCycleMelting ? 14 : 32;
+            if (b.age >= meltDelay) b.melting = true;
+          }
+          if (b.melting) {
+            b.r -= dt * 2.4;
+            pile.add(b.x, dt * 0.32);
+            if (b.r <= 2.4) {
+              toRemove.add(b.id);
+              continue;
+            }
+          }
           b.y = pile.surfaceY(b.x) - b.r + snowSink(b.r);
         }
         continue;
@@ -554,7 +629,13 @@ export class SnowballManager {
                 vx: 0,
                 vy: 0,
                 dropStartY: baseY,
+                age: 0,
+                toppleAngle: 0,
+                toppleDir: 1,
               });
+              if (this.snowmen.length >= MAX_SNOWMEN) {
+                this.snowmanCycleClearing = true;
+              }
               for (const c of chain) toRemove.add(c.id);
               cb.onSnowmanBuilt?.(bottom.x, baseY - radii[0] * 2);
             }
@@ -595,10 +676,27 @@ export class SnowballManager {
     if (toRemove.size > 0) {
       this.balls = this.balls.filter((b) => !toRemove.has(b.id));
     }
+    if (this.ballCycleMelting && this.restingUnstackedBallCount() === 0) {
+      this.ballCycleMelting = false;
+    }
+
+    if (this.snowmen.length >= MAX_SNOWMEN) {
+      this.snowmanCycleClearing = true;
+    }
 
     // Step snowmen
     for (let i = this.snowmen.length - 1; i >= 0; i--) {
       const sm = this.snowmen[i];
+      if (sm.state === "topple") {
+        sm.toppleAngle += sm.toppleDir * dt * 3.4;
+        if (Math.abs(sm.toppleAngle) >= 1.32) {
+          const pile = sm.pileId ? world.pileAt(sm.pileId) : undefined;
+          pile?.add(sm.x + sm.toppleDir * 10, 5.5);
+          cb.onShatter?.(sm.x + sm.toppleDir * 14, sm.y - 10, sm.radii[0]);
+          this.snowmen.splice(i, 1);
+        }
+        continue;
+      }
       if (sm.state === "rest") {
         const pile = sm.pileId ? world.pileAt(sm.pileId) : undefined;
         if (!pile || !pile.containsX(sm.x) || pile.isOccludedAt(sm.x)) {
@@ -607,6 +705,11 @@ export class SnowballManager {
           sm.dropStartY = sm.y;
         } else {
           sm.y = pile.surfaceY(sm.x);
+          sm.age += dt;
+          // Fallback auto-topple if a snowman sits on an unvisited window ledge too long
+          if (this.snowmanCycleClearing && sm.age > 48) {
+            this.toppleSnowman(sm.id, sm.id % 2 === 0 ? 1 : -1);
+          }
         }
       } else {
         const prevY = sm.y;
@@ -636,6 +739,9 @@ export class SnowballManager {
         }
       }
     }
+    if (this.snowmanCycleClearing && this.snowmen.length === 0) {
+      this.snowmanCycleClearing = false;
+    }
   }
 
   draw(ctx: CanvasRenderingContext2D): void {
@@ -652,6 +758,9 @@ export function drawSnowball(ctx: CanvasRenderingContext2D, b: Ball): void {
   const { snowballBody, snowballSpecks, contactShadow } = getSprites();
   const d = b.r * 2;
   ctx.save();
+  if (b.melting) {
+    ctx.globalAlpha *= Math.min(1, Math.max(0.45, (b.r - 2.0) / 4.5));
+  }
   ctx.translate(b.x, b.y);
 
   // Soft feathered contact shadow when resting on snow
@@ -688,6 +797,11 @@ export function drawSnowman(ctx: CanvasRenderingContext2D, sm: Snowman): void {
   const line = "#2d3754";
 
   ctx.save();
+  if (sm.toppleAngle !== 0) {
+    ctx.translate(sm.x, sm.y);
+    ctx.rotate(sm.toppleAngle);
+    ctx.translate(-sm.x, -sm.y);
+  }
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
 

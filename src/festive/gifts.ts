@@ -1,6 +1,8 @@
+import type { Critter } from "../critters/base.ts";
 import type { CritterDirector } from "../critters/director.ts";
 import { INITIAL_CRITTER_COUNT } from "../critters/director.ts";
 import type { FxPool } from "../fx.ts";
+import type { SnowballManager } from "../snowball.ts";
 import { getSprites } from "../sprites.ts";
 import type { World } from "../world.ts";
 import type { PropCardManager } from "./cards.ts";
@@ -110,9 +112,9 @@ export class GiftManager {
 
   /**
    * Unbox a gift box!
-   * - Always grants an interactive Prop Card into `cards` (when provided).
-   * - Spawns a new critter friend below cap (guaranteed below INITIAL_CRITTER_COUNT, mixed with double-prop drops up to MAX_CRITTER_COUNT),
-   *   and triggers festive bonuses + extra prop cards at full house!
+   * - When prop cards mode is ON (`cards.enabled`), grants interactive Prop Card(s) into the hand.
+   * - When prop cards mode is OFF (default), unwrapping directly triggers a festive prop interaction
+   *   on the unwrapping critter / nearby critters!
    */
   openGift(
     g: GiftBox,
@@ -122,17 +124,24 @@ export class GiftManager {
     fx: FxPool,
     crittersEnabled: boolean,
     cards?: PropCardManager,
+    snowballs?: SnowballManager,
+    opener?: Critter | null,
   ): "critter" | "bonus" {
     const idx = this.gifts.findIndex((o) => o.id === g.id);
     if (idx !== -1) this.gifts.splice(idx, 1);
 
     fx.spawnFirework(g.x, g.y - 8, 16);
     fx.spawnHearts(g.x, g.y - 12, 3);
-    cards?.grantCard(undefined, g.x, g.y - 10);
+
+    const useCardHand = Boolean(cards && cards.enabled);
+    if (useCardHand) {
+      cards!.grantCard(undefined, g.x, g.y - 10);
+    }
 
     if (crittersEnabled) {
       const belowBase = director.critters.length < INITIAL_CRITTER_COUNT;
-      if (belowBase || Math.random() < 0.55) {
+      const critterChance = useCardHand ? 0.55 : 0.35;
+      if (belowBase || Math.random() < critterChance) {
         const spawned = director.spawnUnboxedCritter(g.x, g.y, g.pileId, fx);
         if (spawned) {
           return "critter";
@@ -140,9 +149,8 @@ export class GiftManager {
       }
     }
 
-    // Extra festive prop prize + optional 2nd prop card!
-    if (cards && Math.random() < 0.5) {
-      cards.grantCard(undefined, g.x + 12, g.y - 14);
+    if (useCardHand && Math.random() < 0.5) {
+      cards!.grantCard(undefined, g.x + 12, g.y - 14);
     }
 
     this.prizes.push({
@@ -152,6 +160,20 @@ export class GiftManager {
       age: 0,
       life: 1.35,
     });
+
+    if (!useCardHand && cards && snowballs) {
+      if (Math.random() < 0.82) {
+        cards.triggerDirectInteraction(opener ?? null, g.x, g.y, world, director, snowballs, fx);
+        return "bonus";
+      }
+      const tr = trees.nearestTree(g.x, g.y);
+      if (tr) {
+        trees.hangGift(tr, g.style, fx);
+      } else {
+        cards.triggerDirectInteraction(opener ?? null, g.x, g.y, world, director, snowballs, fx);
+      }
+      return "bonus";
+    }
 
     const roll = this.bonusCounter++ % 3;
     if (roll === 0) {
@@ -183,6 +205,7 @@ export class GiftManager {
     fx: FxPool,
     crittersEnabled: boolean,
     cards?: PropCardManager,
+    snowballs?: SnowballManager,
   ): void {
     // Update floating prizes
     for (let i = this.prizes.length - 1; i >= 0; i--) {
@@ -261,8 +284,9 @@ export class GiftManager {
       g.y = pile.surfaceY(g.x) - HALF_H + 1;
       g.landedAge += dt;
 
-      // After 9.0s on a pile, a nearby critter excitedly runs over and opens it!
-      if (g.landedAge > 9.0 && crittersEnabled) {
+      // Critters excitedly run over and unwrap landed gifts (4.2s when direct mode, 9.0s when prop cards enabled)
+      const autoOpenDelay = cards && cards.enabled ? 9.0 : 4.2;
+      if (g.landedAge > autoOpenDelay && crittersEnabled) {
         const helper = director.critters.find(
           (c) =>
             (c.state === "idle" || c.state === "stroll") &&
@@ -273,7 +297,7 @@ export class GiftManager {
           const dx = g.x - helper.x;
           if (Math.abs(dx) < 20) {
             helper.squash = -0.22;
-            this.openGift(g, world, director, trees, fx, crittersEnabled, cards);
+            this.openGift(g, world, director, trees, fx, crittersEnabled, cards, snowballs, helper);
             continue;
           } else {
             helper.state = "stroll";

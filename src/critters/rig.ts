@@ -29,7 +29,8 @@ export function computeRigPose(c: Critter, t: number): RigPose {
     c.state === "stroll" ||
     c.state === "ladder" ||
     c.state === "build" ||
-    c.state === "roll_ball";
+    c.state === "roll_ball" ||
+    c.state === "topple_snowman";
   const napping = c.state === "idle" && c.idleMode === "nap";
   const breathing = c.state === "idle" && c.idleMode === "breath";
   const emoting = c.state === "emote";
@@ -83,6 +84,8 @@ export function computeRigPose(c: Critter, t: number): RigPose {
   let pawRot = 0.12;
   if (c.state === "roll_ball") {
     pawRot = -0.92 + Math.sin(c.walkPhase) * 0.18;
+  } else if (c.state === "topple_snowman") {
+    pawRot = -0.86 + Math.sin(c.walkPhase) * 0.24;
   } else if (c.activeProp && c.activeProp.kind !== "sled") {
     pawRot = -0.72 + Math.sin(t * 6 + c.id) * 0.1;
   } else if (emoting) {
@@ -120,6 +123,7 @@ export function computeRigPose(c: Critter, t: number): RigPose {
     c.state === "greet" ||
     c.state === "build" ||
     c.state === "roll_ball" ||
+    c.state === "topple_snowman" ||
     c.activeProp !== null ||
     (emoting && (c.emoteKind === "juggle" || c.emoteKind === "dance")) ||
     c.hover ||

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { SnowballManager } from "../src/snowball.ts";
+import { MAX_CRITTER_BALLS, SnowballManager } from "../src/snowball.ts";
 import { World } from "../src/world.ts";
 
 describe("SnowballManager", () => {
@@ -135,5 +135,26 @@ describe("SnowballManager", () => {
     }
 
     assert.ok(b2.x > b2Start + 20, `expected ahead ball to be pushed forward, got ${b2.x}`);
+  });
+
+  it("caps critter snowballs at MAX_CRITTER_BALLS, melts them over time, and resets cycle", () => {
+    const world = new World(1000, 800);
+    const ground = world.pileAt("ground")!;
+    const mgr = new SnowballManager();
+
+    for (let i = 0; i < MAX_CRITTER_BALLS; i++) {
+      mgr.spawnBall(250 + i * 80, ground.surfaceY(250 + i * 80) - 9, 9, "ground", "rest");
+    }
+    mgr.step(1 / 60, world);
+    assert.equal(mgr.ballCycleMelting, true);
+    assert.equal(mgr.canCritterSpawnBall(), false);
+
+    // Advance 22 seconds so resting snowballs age past 14s and melt away
+    for (let i = 0; i < 22 * 60; i++) {
+      mgr.step(1 / 60, world);
+    }
+    assert.equal(mgr.balls.length, 0);
+    assert.equal(mgr.ballCycleMelting, false);
+    assert.equal(mgr.canCritterSpawnBall(), true);
   });
 });

@@ -162,6 +162,37 @@ describe("Festive modules", () => {
       cards.step(1 / 60, null, 1200, 800, 730);
     }
     assert.equal(cards.flying.length, 0);
-    assert.ok(cards.slots.length >= 2);
+    const totalCards = cards.slots.reduce((sum, s) => sum + s.count, 0);
+    assert.ok(totalCards >= 2, `expected at least 2 total cards in hand, got ${totalCards}`);
+  });
+
+  it("PropCardManager defaults to OFF and unwrapping gifts triggers direct interactions without cards", () => {
+    const world = new World(1200, 800);
+    world.applySurfaces(
+      { windows: [], bar: { id: 1, x: 200, y: 730, w: 800, h: 65 }, fullscreen: false },
+      1200,
+      800,
+    );
+    const dir = new CritterDirector();
+    const trees = new ChristmasTreeManager();
+    const snowballs = new SnowballManager();
+    const gifts = new GiftManager();
+    const cards = new PropCardManager();
+    const fx = new FxPool();
+
+    // Default OFF
+    assert.equal(cards.enabled, false);
+    assert.equal(cards.slots.length, 0);
+
+    // Fill to MAX_CRITTER_COUNT so gift always triggers direct prop interaction
+    for (let i = 0; i < MAX_CRITTER_COUNT; i++) {
+      dir.critters.push(createCritter(i + 1, "puppy", 320 + i * 70, 730, "bar"));
+    }
+    const opener = dir.critters[0];
+    const g = gifts.spawnParachuteGift(opener.x, 710, 0);
+    const res = gifts.openGift(g, world, dir, trees, fx, true, cards, snowballs, opener);
+    assert.equal(res, "bonus");
+    assert.equal(cards.slots.length, 0);
+    assert.equal(cards.flying.length, 0);
   });
 });

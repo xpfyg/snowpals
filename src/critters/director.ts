@@ -88,7 +88,7 @@ export class CritterDirector {
   cannons: ActiveCannon[] = [];
   buildJobs: BuildJob[] = [];
   private nextId = 1;
-  private socialTimer = 8.0;
+  private socialTimer = 11.0;
   private spawnedOnFallbackGround = false;
 
   clear(): void {
@@ -313,6 +313,7 @@ export class CritterDirector {
         c.buildJobIdx = -1;
         c.rollBallId = null;
         c.rollBuildAfter = false;
+        c.toppleTargetId = null;
         c.vx = (Math.random() - 0.5) * 95;
         c.vy = -70 - Math.random() * 60;
       }
@@ -405,7 +406,7 @@ export class CritterDirector {
     world: World,
     snowballs: SnowballManager,
   ): { lead: Critter; helper: Critter; pileId: string; x: number } | null {
-    if (snowballs.snowmen.length >= 3 || this.buildJobs.length >= 1) return null;
+    if (!snowballs.canCritterBuildSnowman() || this.buildJobs.length >= 1) return null;
     const eligible = this.critters.filter(
       (c) => (c.state === "idle" || c.state === "stroll") && c.pileId !== null && c.kind !== "owl",
     );
@@ -457,6 +458,8 @@ export class CritterDirector {
         this.stepSpecial(c, dt, world, snowballs, fx);
       } else if (c.state === "roll_ball") {
         this.stepRollBall(c, dt, world, snowballs, fx);
+      } else if (c.state === "topple_snowman") {
+        this.stepToppleSnowman(c, dt, world, snowballs, fx);
       } else if (c.state === "emote") {
         this.stepEmote(c, dt, fx);
       } else if (c.state === "stockpile") {
@@ -473,10 +476,10 @@ export class CritterDirector {
     this.checkGreetings(fx);
     this.separateIdleCritters(world);
 
-    // Calm autonomous social/activity cadence (every 15-26s, never too frequent)
+    // Calm autonomous social/activity cadence (every 20-34s, cycling build -> topple / roll -> melt)
     this.socialTimer -= dt;
     if (this.socialTimer <= 0) {
-      this.socialTimer = 15 + Math.random() * 11;
+      this.socialTimer = 20 + Math.random() * 14;
       this.runMatchmaking(world, snowballs, fx);
     }
   }
@@ -489,6 +492,8 @@ export class CritterDirector {
     buildAfter: boolean,
   ): boolean {
     if (!c.pileId || c.kind === "owl") return false;
+    if (buildAfter && !snowballs.canCritterBuildSnowman()) return false;
+    if (!buildAfter && !snowballs.canCritterSpawnBall()) return false;
     const pile = world.pileAt(c.pileId);
     if (!pile || pile.w < 130) return false;
 
@@ -502,7 +507,7 @@ export class CritterDirector {
         Math.abs(b.x - c.x) <= 28,
     );
     if (!ball) {
-      if (snowballs.balls.length >= 14) return false;
+      if (snowballs.balls.length >= 6 || (!buildAfter && !snowballs.canCritterSpawnBall())) return false;
       const bx = Math.max(pile.x + 18, Math.min(pile.x + pile.w - 18, c.x + dir * 13));
       ball = snowballs.spawnBall(bx, pile.surfaceY(bx) - 5 + 1.2, 5, pile.id, "rest");
     }
@@ -514,6 +519,64 @@ export class CritterDirector {
     c.rollGoalR = buildAfter ? 12.5 : 10.5 + Math.random() * 3.5;
     c.rollBuildAfter = buildAfter;
     return true;
+  }
+
+  /** Start a critter running over to playfully push down a resting snowman. */
+  startToppleSnowman(
+    c: Critter,
+    smId: number,
+    world: World,
+    snowballs: SnowballManager,
+  ): boolean {
+    if (!c.pileId || c.kind === "owl") return false;
+    const sm = snowballs.snowmen.find(
+      (s) => s.id === smId && s.state === "rest" && s.pileId === c.pileId,
+    );
+    if (!sm || !world.pileAt(c.pileId)) return false;
+    c.state = "topple_snowman";
+    c.toppleTargetId = sm.id;
+    c.stateT = 5.5;
+    c.dir = sm.x >= c.x ? 1 : -1;
+    return true;
+  }
+
+  private stepToppleSnowman(
+    c: Critter,
+    dt: number,
+    world: World,
+    snowballs: SnowballManager,
+    fx: FxPool,
+  ): void {
+    const pile = c.pileId ? world.pileAt(c.pileId) : undefined;
+    const sm =
+      c.toppleTargetId !== null
+        ? snowballs.snowmen.find((s) => s.id === c.toppleTargetId && s.state === "rest")
+        : undefined;
+    if (!pile || !sm || sm.pileId !== pile.id) {
+      enterIdle(c);
+      return;
+    }
+
+    const dx = sm.x - c.x;
+    c.dir = dx >= 0 ? 1 : -1;
+    c.stateT -= dt;
+
+    if (Math.abs(dx) > 20 && c.stateT > 0) {
+      const nextX = c.x + c.dir * Math.min(Math.abs(dx), 48 * dt);
+      if (nextX > pile.x + 12 && nextX < pile.x + pile.w - 12 && !pile.isOccludedAt(nextX)) {
+        c.x = nextX;
+      }
+      c.y = pile.surfaceY(c.x);
+      c.walkPhase += dt * 12;
+      return;
+    }
+
+    const pushDir: 1 | -1 = dx >= 0 ? 1 : -1;
+    snowballs.toppleSnowman(sm.id, pushDir);
+    c.squash = 0.28;
+    c.bubble = { kind: "excl", age: 0, life: 0.95 };
+    fx.spawnSnowPuff(sm.x, sm.y - 14, 10, 95);
+    enterIdle(c, 2.0, 3.8);
   }
 
   private stepRollBall(
@@ -549,6 +612,8 @@ export class CritterDirector {
       ball.spin += stepX / Math.max(4, ball.r);
       ball.y = pile.surfaceY(ball.x) - ball.r + Math.min(2.8, 0.9 + ball.r * 0.09);
       ball.pushHold = 0.08;
+      ball.age = 0;
+      ball.melting = false;
 
       c.x = Math.max(pile.x + 12, Math.min(pile.x + pile.w - 12, ball.x - c.dir * (ball.r + 9)));
       c.y = pile.surfaceY(c.x);
@@ -562,7 +627,7 @@ export class CritterDirector {
     if (ball.r >= c.rollGoalR || hitEdge || c.stateT <= 0) {
       const wantsSnowman =
         c.rollBuildAfter &&
-        snowballs.snowmen.length < 3 &&
+        snowballs.canCritterBuildSnowman() &&
         this.buildJobs.length < 1 &&
         !snowballs.snowmen.some((sm) => Math.abs(sm.x - ball.x) < 160);
 
@@ -710,24 +775,37 @@ export class CritterDirector {
   }
 
   private runMatchmaking(world: World, snowballs: SnowballManager, fx: FxPool): void {
-    const rollChoice = Math.random();
-
-    // 1. 42%: Autonomous critter snowball rolling (half of which turn into solo/pair snowman building!)
-    if (rollChoice < 0.42) {
-      const rollers = this.critters.filter(
-        (c) => (c.state === "idle" || c.state === "stroll") && c.pileId !== null && c.kind !== "owl",
+    // 1. Snowman clear/topple phase: when snowmen hit cap (2) or one has stood long enough, topple it!
+    const toppleCandidates = snowballs.snowmen.filter(
+      (sm) => sm.state === "rest" && (snowballs.snowmanCycleClearing || sm.age >= 22),
+    );
+    for (const sm of toppleCandidates) {
+      const toppler = this.critters.find(
+        (c) =>
+          (c.state === "idle" || c.state === "stroll") &&
+          c.pileId === sm.pileId &&
+          c.kind !== "owl",
       );
-      if (rollers.length > 0) {
-        const picked = rollers[Math.floor(Math.random() * rollers.length)];
-        const shouldBuild = snowballs.snowmen.length < 3 && Math.random() < 0.55;
-        if (this.startAutonomousRoll(picked, world, snowballs, shouldBuild)) {
-          return;
-        }
+      if (toppler && this.startToppleSnowman(toppler, sm.id, world, snowballs)) {
+        return;
       }
     }
 
-    // 2. 22%: Cooperative 2-critter snowman building
-    if (rollChoice < 0.64) {
+    const rollChoice = Math.random();
+
+    // 2. Build snowman phase (only while below cap and not in clearing phase)
+    if (snowballs.canCritterBuildSnowman() && rollChoice < 0.42) {
+      if (Math.random() < 0.65) {
+        const rollers = this.critters.filter(
+          (c) => (c.state === "idle" || c.state === "stroll") && c.pileId !== null && c.kind !== "owl",
+        );
+        if (rollers.length > 0) {
+          const picked = rollers[Math.floor(Math.random() * rollers.length)];
+          if (this.startAutonomousRoll(picked, world, snowballs, true)) {
+            return;
+          }
+        }
+      }
       const build = this.findBuildPair(world, snowballs);
       if (build) {
         const jobIdx = this.buildJobs.length;
@@ -747,7 +825,21 @@ export class CritterDirector {
       }
     }
 
-    // 3. Otherwise: occasional friendly snowball fight
+    // 3. Autonomous snowball roll phase (only while below snowball cap and not in melt phase)
+    if (snowballs.canCritterSpawnBall() && rollChoice < 0.72) {
+      const rollers = this.critters.filter(
+        (c) => (c.state === "idle" || c.state === "stroll") && c.pileId !== null && c.kind !== "owl",
+      );
+      if (rollers.length > 0) {
+        const picked = rollers[Math.floor(Math.random() * rollers.length)];
+        if (this.startAutonomousRoll(picked, world, snowballs, false)) {
+          return;
+        }
+      }
+    }
+
+    // 4. Occasional friendly snowball fight (~50% chance when caps are full or idle)
+    if (Math.random() > 0.5) return;
     const pair = this.findFightPair(world);
     if (!pair) return;
     const [a, b] = pair;

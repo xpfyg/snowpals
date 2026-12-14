@@ -47,7 +47,7 @@ export function stepBearSpecial(
 
   if (c.stateT <= 0) {
     const bx = Math.max(pile.x + 14, Math.min(pile.x + pile.w - 14, c.x + c.dir * 16));
-    if (snowballs.balls.length < 14) {
+    if (snowballs.canCritterSpawnBall()) {
       pile.take(bx, 12, 3);
       const b = snowballs.spawnBall(bx, pile.surfaceY(bx) - 10 + 1.5, 10, pile.id, "rest");
       b.vx = c.dir * 55;

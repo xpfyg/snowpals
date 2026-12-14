@@ -24,6 +24,7 @@ export interface Settings {
   intensity: Intensity;
   critters: boolean;
   festive: boolean;
+  prop_cards: boolean;
   music: boolean;
   autostart: boolean;
 }

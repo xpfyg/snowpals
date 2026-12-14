@@ -23,6 +23,7 @@ export type CritterState =
   | "stroll"
   | "special"
   | "roll_ball"
+  | "topple_snowman"
   | "emote"
   | "stockpile"
   | "fight"
@@ -102,6 +103,7 @@ export interface Critter {
   rollBallId: number | null;
   rollGoalR: number;
   rollBuildAfter: boolean;
+  toppleTargetId: number | null;
   emoteKind: CritterEmoteKind;
   emoteCooldown: number;
   activeProp: { kind: CritterPropKind; timer: number } | null;
@@ -187,6 +189,7 @@ export function createCritter(
     rollBallId: null,
     rollGoalR: 13,
     rollBuildAfter: false,
+    toppleTargetId: null,
     emoteKind: "stretch",
     emoteCooldown: 12 + Math.random() * 16,
     activeProp: null,
@@ -207,6 +210,7 @@ export function enterIdle(c: Critter, minT = 1.6, maxT = 3.8): void {
   c.buildJobIdx = -1;
   c.rollBallId = null;
   c.rollBuildAfter = false;
+  c.toppleTargetId = null;
   c.special.burrowed = false;
   c.special.spinAngle = 0;
 }
@@ -455,6 +459,7 @@ export function stepCritterPhysics(
     c.state === "build" ||
     c.state === "special" ||
     c.state === "roll_ball" ||
+    c.state === "topple_snowman" ||
     c.state === "emote"
   ) {
     return;

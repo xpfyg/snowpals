@@ -7,7 +7,7 @@ import {
   MAX_CRITTER_COUNT,
 } from "../src/critters/director.ts";
 import { FxPool } from "../src/fx.ts";
-import { SnowballManager } from "../src/snowball.ts";
+import { MAX_SNOWMEN, SnowballManager } from "../src/snowball.ts";
 import { World } from "../src/world.ts";
 
 describe("CritterDirector", () => {
@@ -143,5 +143,39 @@ describe("CritterDirector", () => {
       dir.step(1 / 60, i / 60, world, snowballs, fx, null);
     }
     assert.equal(snowballs.snowmen.length, 1);
+  });
+
+  it("stops building snowmen at MAX_SNOWMEN and lets critters topple snowmen to cycle", () => {
+    const world = new World(1200, 800);
+    world.applySurfaces(
+      { windows: [], bar: { id: 1, x: 200, y: 730, w: 800, h: 65 }, fullscreen: false },
+      1200,
+      800,
+    );
+    const bar = world.pileAt("bar")!;
+    const dir = new CritterDirector();
+    const snowballs = new SnowballManager();
+    const fx = new FxPool();
+
+    for (let i = 0; i < MAX_SNOWMEN; i++) {
+      snowballs.addBuiltSnowman(350 + i * 260, "bar", world);
+    }
+    assert.equal(snowballs.canCritterBuildSnowman(), false);
+
+    const critter = createCritter(1, "fox", 300, bar.surfaceY(300), "bar");
+    dir.critters.push(critter);
+    assert.equal(dir.startAutonomousRoll(critter, world, snowballs, true), false);
+
+    // Topple both snowmen via critter
+    for (const sm of [...snowballs.snowmen]) {
+      assert.equal(dir.startToppleSnowman(critter, sm.id, world, snowballs), true);
+      for (let i = 0; i < 420; i++) {
+        dir.step(1 / 60, i / 60, world, snowballs, fx, null);
+        snowballs.step(1 / 60, world);
+      }
+    }
+    assert.equal(snowballs.snowmen.length, 0);
+    assert.equal(snowballs.snowmanCycleClearing, false);
+    assert.equal(snowballs.canCritterBuildSnowman(), true);
   });
 });

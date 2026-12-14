@@ -65,6 +65,14 @@ pub fn build_tray(app: &AppHandle, initial: &Settings) -> tauri::Result<()> {
         initial.festive,
         None::<&str>,
     )?;
+    let prop_cards_item = CheckMenuItem::with_id(
+        app,
+        "prop_cards",
+        "🃏 礼物互动道具卡",
+        true,
+        initial.prop_cards,
+        None::<&str>,
+    )?;
     let music_item = CheckMenuItem::with_id(
         app,
         "music",
@@ -97,7 +105,7 @@ pub fn build_tray(app: &AppHandle, initial: &Settings) -> tauri::Result<()> {
     let sep1 = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let sep3 = PredefinedMenuItem::separator(app)?;
-    let title_item = MenuItem::with_id(app, "title", "❄︎ SnowPals v0.3.0", false, None::<&str>)?;
+    let title_item = MenuItem::with_id(app, "title", "❄︎ SnowPals v0.3.1", false, None::<&str>)?;
 
     let menu = Menu::with_items(
         app,
@@ -108,6 +116,7 @@ pub fn build_tray(app: &AppHandle, initial: &Settings) -> tauri::Result<()> {
             &intensity_sub,
             &critters_item,
             &festive_item,
+            &prop_cards_item,
             &music_item,
             &next_track_item,
             &sep2,
@@ -127,6 +136,7 @@ pub fn build_tray(app: &AppHandle, initial: &Settings) -> tauri::Result<()> {
     let l_clone = int_large.clone();
     let critters_clone = critters_item.clone();
     let festive_clone = festive_item.clone();
+    let prop_cards_clone = prop_cards_item.clone();
     let music_clone = music_item.clone();
     let autostart_clone = autostart_item.clone();
 
@@ -226,6 +236,17 @@ pub fn build_tray(app: &AppHandle, initial: &Settings) -> tauri::Result<()> {
                         let mut s = state.settings.lock().unwrap();
                         s.festive = !s.festive;
                         let _ = festive_clone.set_checked(s.festive);
+                        s.clone()
+                    };
+                    config::save(app, &updated);
+                    let _ = app.emit("settings", &updated);
+                }
+                "prop_cards" => {
+                    let updated = {
+                        let state = app.state::<AppState>();
+                        let mut s = state.settings.lock().unwrap();
+                        s.prop_cards = !s.prop_cards;
+                        let _ = prop_cards_clone.set_checked(s.prop_cards);
                         s.clone()
                     };
                     config::save(app, &updated);

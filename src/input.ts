@@ -273,6 +273,7 @@ export class InputController {
       critter.buildJobIdx = -1;
       critter.rollBallId = null;
       critter.rollBuildAfter = false;
+      critter.toppleTargetId = null;
       critter.vx = 0;
       critter.vy = 0;
       this.drag = {
