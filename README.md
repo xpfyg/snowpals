@@ -74,3 +74,11 @@ npm run tauri build        # 本地打包
 - 基于 [MIT License](LICENSE) 开源。
 - 创意与平台检测思路参考了 [SnowTale](https://github.com/zeyu-snowtale/SnowTale) 与 [WINTER_IS_COMING](https://github.com/yike-shi/WINTER_IS_COMING)。
 - 内置 4 首圣诞背景音乐（*We Wish You a Merry Christmas*、*Jingle Bells*、*Silent Night*、*Dance of the Sugar Plum Fairies*）源自 [SnowTale](https://github.com/zeyu-snowtale/SnowTale)，由 **Kevin MacLeod** ([incompetech.com](https://incompetech.com/)) 创作，基于 **Creative Commons: By Attribution 4.0 (CC BY 4.0)** 许可免费使用。
+
+---
+
+## ☕ 打赏支持 / Support
+
+如果 SnowPals 为你的桌面带来了一点冬日温暖，欢迎请作者喝杯热可可（完全自愿，不影响任何功能）：
+
+<img src="docs/reward-qr.jpg" width="280" alt="支付宝收款码">
