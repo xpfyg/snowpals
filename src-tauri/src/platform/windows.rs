@@ -1,21 +1,32 @@
 use core::ffi::c_void;
 use std::mem::size_of;
 use tauri::WebviewWindow;
-use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
+use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
-    DwmGetWindowAttribute, DwmSetWindowAttribute, DWMNCRP_DISABLED, DWMWA_BORDER_COLOR,
-    DWMWA_CLOAKED, DWMWA_COLOR_NONE, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_NCRENDERING_POLICY,
-    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+    DwmEnableBlurBehindWindow, DwmExtendFrameIntoClientArea, DwmGetWindowAttribute,
+    DwmSetWindowAttribute, DWMNCRP_ENABLED, DWMWA_BORDER_COLOR, DWMWA_CLOAKED, DWMWA_COLOR_NONE,
+    DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DWMWCP_DONOTROUND, DWM_BB_BLURREGION, DWM_BB_ENABLE, DWM_BLURBEHIND,
 };
+use windows_sys::Win32::Graphics::Gdi::{
+    CreateRectRgn, DeleteObject, FillRect, GetStockObject, GetWindowDC, ReleaseDC, BLACK_BRUSH,
+    HBRUSH, HDC,
+};
+use windows_sys::Win32::UI::Controls::MARGINS;
+use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowW, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindow,
-    GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic,
-    IsWindowVisible, IsZoomed, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE, GW_OWNER,
-    HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WS_BORDER, WS_CAPTION,
-    WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_STATICEDGE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-    WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    EnumWindows, FindWindowW, GetClassNameW, GetClientRect, GetCursorPos, GetForegroundWindow,
+    GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowThreadProcessId,
+    IsIconic, IsWindowVisible, IsZoomed, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE,
+    GWL_STYLE, GW_OWNER, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SW_HIDE, SW_SHOWNOACTIVATE, WM_ERASEBKGND, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY,
+    WM_NCPAINT, WS_BORDER, WS_CAPTION, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_DLGFRAME,
+    WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_STATICEDGE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_EX_WINDOWEDGE,
+    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
+
+const OVERLAY_SUBCLASS_ID: usize = 0x534E_4F57;
 
 const STRIP_STYLE: u32 = WS_CAPTION
     | WS_THICKFRAME
@@ -274,48 +285,146 @@ pub fn cursor(origin_phys: (f64, f64), scale: f64) -> Option<CursorPos> {
     Some(cursor_to_logical(pt.x as f64, pt.y as f64, origin_phys, scale))
 }
 
+unsafe extern "system" fn overlay_subclass_proc(
+    hwnd: HWND,
+    umsg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _uidsubclass: usize,
+    _dwrefdata: usize,
+) -> LRESULT {
+    match umsg {
+        // Borderless 100% client area: client_rect == window_rect (top = 0, zero non-client area).
+        WM_NCCALCSIZE => 0,
+        // Never allow DefWindowProcW to paint a classic Win32 non-client caption or border.
+        WM_NCPAINT => 0,
+        // Return TRUE directly so DefWindowProcW never invokes xxxDrawCaptionBar on Win10.
+        WM_NCACTIVATE => 1,
+        // Paint background with stock BLACK_BRUSH (0x00000000 = R:0,G:0,B:0,A:0),
+        // which DWM premultiplied-alpha glass composites as 100% transparent.
+        WM_ERASEBKGND => {
+            let hdc = wparam as HDC;
+            if !hdc.is_null() {
+                let mut rc = RECT {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                };
+                if GetClientRect(hwnd, &mut rc) != 0 {
+                    let brush = GetStockObject(BLACK_BRUSH) as HBRUSH;
+                    if !brush.is_null() {
+                        FillRect(hdc, &rc, brush);
+                    }
+                }
+            }
+            1
+        }
+        WM_NCDESTROY => {
+            let _ = RemoveWindowSubclass(hwnd, Some(overlay_subclass_proc), OVERLAY_SUBCLASS_ID);
+            DefSubclassProc(hwnd, umsg, wparam, lparam)
+        }
+        _ => DefSubclassProc(hwnd, umsg, wparam, lparam),
+    }
+}
+
+unsafe fn clear_window_surface(h: HWND) {
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    if GetWindowRect(h, &mut rc) == 0 {
+        return;
+    }
+    let hdc = GetWindowDC(h);
+    if !hdc.is_null() {
+        let local_rc = RECT {
+            left: 0,
+            top: 0,
+            right: rc.right - rc.left,
+            bottom: rc.bottom - rc.top,
+        };
+        let brush = GetStockObject(BLACK_BRUSH) as HBRUSH;
+        if !brush.is_null() {
+            FillRect(hdc, &local_rc, brush);
+        }
+        ReleaseDC(h, hdc);
+    }
+}
+
+unsafe fn apply_dwm_glass_and_styles(h: HWND) -> bool {
+    let _ = SetWindowSubclass(h, Some(overlay_subclass_proc), OVERLAY_SUBCLASS_ID, 0);
+
+    let mut style_changed = false;
+    let cur_style = GetWindowLongPtrW(h, GWL_STYLE) as u32;
+    let next_style = (cur_style & !STRIP_STYLE) | WS_POPUP | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
+    if next_style != cur_style {
+        SetWindowLongPtrW(h, GWL_STYLE, (next_style as i32) as isize);
+        style_changed = true;
+    }
+
+    let cur_ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+    let next_ex = (cur_ex & !STRIP_EXSTYLE) | KEEP_EXSTYLE;
+    if next_ex != cur_ex {
+        SetWindowLongPtrW(h, GWL_EXSTYLE, (next_ex as i32) as isize);
+    }
+
+    // Keep DWM non-client composition ENABLED (DWMNCRP_DISABLED forces classic GDI title-bar
+    // painting on Win10) and extend a sheet-of-glass frame across the entire window.
+    let ncrp: i32 = DWMNCRP_ENABLED;
+    let _ = DwmSetWindowAttribute(
+        h,
+        DWMWA_NCRENDERING_POLICY as u32,
+        &ncrp as *const i32 as *const c_void,
+        size_of::<i32>() as u32,
+    );
+    let margins = MARGINS {
+        cxLeftWidth: -1,
+        cxRightWidth: -1,
+        cyTopHeight: -1,
+        cyBottomHeight: -1,
+    };
+    let _ = DwmExtendFrameIntoClientArea(h, &margins);
+
+    let empty_rgn = CreateRectRgn(0, 0, -1, -1);
+    if !empty_rgn.is_null() {
+        let bb = DWM_BLURBEHIND {
+            dwFlags: DWM_BB_ENABLE | DWM_BB_BLURREGION,
+            fEnable: 1,
+            hRgnBlur: empty_rgn,
+            fTransitionOnMaximized: 0,
+        };
+        let _ = DwmEnableBlurBehindWindow(h, &bb);
+        let _ = DeleteObject(empty_rgn);
+    }
+
+    // Suppress Windows 11 1px grey DWM border & rounded-corner clipping on transparent overlay
+    let corner_pref: i32 = DWMWCP_DONOTROUND;
+    let _ = DwmSetWindowAttribute(
+        h,
+        DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+        &corner_pref as *const i32 as *const c_void,
+        size_of::<i32>() as u32,
+    );
+    let border_none: u32 = DWMWA_COLOR_NONE;
+    let _ = DwmSetWindowAttribute(
+        h,
+        DWMWA_BORDER_COLOR as u32,
+        &border_none as *const u32 as *const c_void,
+        size_of::<u32>() as u32,
+    );
+
+    style_changed
+}
+
 pub fn setup_overlay(win: &WebviewWindow) {
     if let Ok(hwnd) = win.hwnd() {
         let h = hwnd.0 as HWND;
-        let mut style_changed = false;
-        unsafe {
-            let cur_style = GetWindowLongPtrW(h, GWL_STYLE) as u32;
-            let next_style = (cur_style & !STRIP_STYLE) | WS_POPUP;
-            if next_style != cur_style {
-                SetWindowLongPtrW(h, GWL_STYLE, (next_style as i32) as isize);
-                style_changed = true;
-            }
-
-            let cur_ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
-            let next_ex = (cur_ex & !STRIP_EXSTYLE) | KEEP_EXSTYLE;
-            if next_ex != cur_ex {
-                SetWindowLongPtrW(h, GWL_EXSTYLE, (next_ex as i32) as isize);
-            }
-
-            // Suppress Windows 11 1px grey DWM border & rounded-corner clipping on transparent overlay
-            let corner_pref: i32 = DWMWCP_DONOTROUND;
-            let _ = DwmSetWindowAttribute(
-                h,
-                DWMWA_WINDOW_CORNER_PREFERENCE as u32,
-                &corner_pref as *const i32 as *const c_void,
-                size_of::<i32>() as u32,
-            );
-            let border_none: u32 = DWMWA_COLOR_NONE;
-            let _ = DwmSetWindowAttribute(
-                h,
-                DWMWA_BORDER_COLOR as u32,
-                &border_none as *const u32 as *const c_void,
-                size_of::<u32>() as u32,
-            );
-            let ncrp: i32 = DWMNCRP_DISABLED;
-            let _ = DwmSetWindowAttribute(
-                h,
-                DWMWA_NCRENDERING_POLICY as u32,
-                &ncrp as *const i32 as *const c_void,
-                size_of::<i32>() as u32,
-            );
-
-            if style_changed {
+        let style_changed = unsafe { apply_dwm_glass_and_styles(h) };
+        if style_changed {
+            unsafe {
                 SetWindowPos(
                     h,
                     HWND_TOPMOST,
@@ -325,10 +434,60 @@ pub fn setup_overlay(win: &WebviewWindow) {
                     0,
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
                 );
+                clear_window_surface(h);
             }
-        }
-        if !style_changed {
+        } else {
             maintain_topmost(win);
+        }
+    }
+}
+
+pub fn place_overlay(win: &WebviewWindow, x: i32, y: i32, w: u32, h: u32) {
+    if let Ok(hwnd) = win.hwnd() {
+        let h_win = hwnd.0 as HWND;
+        unsafe {
+            let _ = apply_dwm_glass_and_styles(h_win);
+            // +1px width avoids Windows DWM exact-monitor fullscreen optimization while keeping
+            // vertical height exact and bypassing tao's WS_EX_WINDOWEDGE size adjustment.
+            SetWindowPos(
+                h_win,
+                HWND_TOPMOST,
+                x,
+                y,
+                (w as i32) + 1,
+                h as i32,
+                SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+            clear_window_surface(h_win);
+        }
+    }
+}
+
+pub fn set_visible(win: &WebviewWindow, visible: bool) {
+    if let Ok(hwnd) = win.hwnd() {
+        let h = hwnd.0 as HWND;
+        if visible {
+            unsafe {
+                let _ = apply_dwm_glass_and_styles(h);
+                SetWindowPos(
+                    h,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+                clear_window_surface(h);
+                ShowWindow(h, SW_SHOWNOACTIVATE);
+                clear_window_surface(h);
+            }
+            set_ignore_cursor(win, true);
+        } else {
+            set_ignore_cursor(win, true);
+            unsafe {
+                ShowWindow(h, SW_HIDE);
+            }
         }
     }
 }

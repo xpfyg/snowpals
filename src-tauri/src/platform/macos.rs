@@ -458,6 +458,23 @@ pub fn setup_overlay(win: &WebviewWindow) {
     }
 }
 
+pub fn place_overlay(win: &WebviewWindow, x: i32, y: i32, w: u32, h: u32) {
+    let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
+    let _ = win.set_size(tauri::PhysicalSize::new(w, h));
+    setup_overlay(win);
+}
+
+pub fn set_visible(win: &WebviewWindow, visible: bool) {
+    if visible {
+        let _ = win.show();
+        setup_overlay(win);
+        set_ignore_cursor(win, true);
+    } else {
+        set_ignore_cursor(win, true);
+        let _ = win.hide();
+    }
+}
+
 pub fn maintain_topmost(_win: &WebviewWindow) {}
 
 pub fn set_ignore_cursor(win: &WebviewWindow, ignore: bool) {

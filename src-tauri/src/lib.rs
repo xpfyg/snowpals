@@ -4,7 +4,7 @@ mod tray;
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use tauri::{Emitter, Manager, PhysicalPosition, PhysicalSize, State, WebviewWindow};
+use tauri::{Emitter, Manager, State, WebviewWindow};
 use tauri_plugin_autostart::MacosLauncher;
 
 use config::Settings;
@@ -59,14 +59,14 @@ pub fn run() {
                 let pos = *mon.position();
                 let sz = *mon.size();
                 let sc = mon.scale_factor();
-                let _ = win.set_position(PhysicalPosition::new(pos.x, pos.y));
-                let _ = win.set_size(PhysicalSize::new(sz.width, sz.height));
+                platform::place_overlay(&win, pos.x, pos.y, sz.width, sz.height);
                 (
                     (pos.x as f64, pos.y as f64),
                     (sz.width as f64, sz.height as f64),
                     sc,
                 )
             } else {
+                platform::place_overlay(&win, 0, 0, 1440, 900);
                 ((0.0, 0.0), (1440.0, 900.0), 1.0)
             };
 
@@ -81,13 +81,10 @@ pub fn run() {
 
             tray::build_tray(app.handle(), &initial)?;
 
-            let _ = win.set_focusable(false);
-            let _ = win.set_ignore_cursor_events(true);
             platform::setup_overlay(&win);
+            platform::set_ignore_cursor(&win, true);
             if !initial.paused {
-                let _ = win.show();
-                platform::setup_overlay(&win);
-                platform::set_ignore_cursor(&win, true);
+                platform::set_visible(&win, true);
             }
 
             let debug = is_debug();
@@ -173,9 +170,7 @@ pub fn run() {
                                 drop(cur);
                                 let win_resize = win_topmost.clone();
                                 let _ = app_surfaces.run_on_main_thread(move || {
-                                    let _ = win_resize.set_position(PhysicalPosition::new(pos.x, pos.y));
-                                    let _ = win_resize.set_size(PhysicalSize::new(sz.width, sz.height));
-                                    platform::setup_overlay(&win_resize);
+                                    platform::place_overlay(&win_resize, pos.x, pos.y, sz.width, sz.height);
                                 });
                             }
                         }

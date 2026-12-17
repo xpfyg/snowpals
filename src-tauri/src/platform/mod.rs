@@ -63,21 +63,24 @@ pub fn cursor_to_logical(
 mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::{
-    cursor, is_display_asleep, maintain_topmost, set_ignore_cursor, setup_overlay, surfaces,
+    cursor, is_display_asleep, maintain_topmost, place_overlay, set_ignore_cursor, set_visible,
+    setup_overlay, surfaces,
 };
 
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
 pub use windows::{
-    cursor, is_display_asleep, maintain_topmost, set_ignore_cursor, setup_overlay, surfaces,
+    cursor, is_display_asleep, maintain_topmost, place_overlay, set_ignore_cursor, set_visible,
+    setup_overlay, surfaces,
 };
 
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::{
-    cursor, is_display_asleep, maintain_topmost, set_ignore_cursor, setup_overlay, surfaces,
+    cursor, is_display_asleep, maintain_topmost, place_overlay, set_ignore_cursor, set_visible,
+    setup_overlay, surfaces,
 };
 
 #[cfg(test)]

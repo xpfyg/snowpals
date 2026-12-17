@@ -1,6 +1,6 @@
 [package]
 name = "snowpals"
-version = "0.3.1"
+version = "0.3.2"
 description = "Cross-platform lightweight cozy Christmas desktop snow & animal critters"
 authors = ["xpfyg"]
 edition = "2021"
@@ -35,6 +35,8 @@ libc = "0.2"
 windows-sys = { version = "0.59", features = [
   "Win32_Foundation",
   "Win32_UI_WindowsAndMessaging",
+  "Win32_UI_Controls",
+  "Win32_UI_Shell",
   "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
   "Win32_System_Threading",

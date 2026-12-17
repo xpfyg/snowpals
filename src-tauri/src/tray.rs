@@ -176,14 +176,7 @@ pub fn build_tray(app: &AppHandle, initial: &Settings) -> tauri::Result<()> {
                     let app_for_win = app.clone();
                     let _ = app.run_on_main_thread(move || {
                         if let Some(win) = app_for_win.get_webview_window("overlay") {
-                            if is_hidden {
-                                crate::platform::set_ignore_cursor(&win, true);
-                                let _ = win.hide();
-                            } else {
-                                let _ = win.show();
-                                crate::platform::setup_overlay(&win);
-                                crate::platform::set_ignore_cursor(&win, true);
-                            }
+                            crate::platform::set_visible(&win, !is_hidden);
                         }
                     });
                 }
